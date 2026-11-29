@@ -1,0 +1,5 @@
+body { margin: 0; font-family: system-ui, sans-serif; color: #182632; }
+.demo-nav { display: flex; flex-wrap: wrap; gap: 20px; max-width: 960px; padding: 16px; margin: 0 auto; border-bottom: 1px solid #e5e9ed; }
+.demo-nav [aria-current] { color: #172b3a; font-weight: 650; }
+.demo-section { max-width: 960px; margin: 0 auto; padding: 16px; }
+form.demo-section { display: grid; gap: 12px; max-width: 380px; }

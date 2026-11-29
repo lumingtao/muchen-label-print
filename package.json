@@ -1,0 +1,34 @@
+{
+  "name": "muchen-label-print",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "files": ["lib", "src", "server/api.mjs", "docs"],
+  "exports": {
+    ".": { "types": "./lib/types/index.d.ts", "import": "./lib/label-print.js" },
+    "./styles.css": "./lib/label-print.css",
+    "./server": "./server/api.mjs"
+  },
+  "scripts": {
+    "demo": "npm run build && npm start",
+    "build": "tsc --noEmit && tsc -p tsconfig.lib.json && vite build --config vite.lib.config.mjs && vite build",
+    "start": "node demo/server.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:e2e": "playwright test",
+    "prepack": "npm run build"
+  },
+  "peerDependencies": { "antd": "^6.3.0", "react": "^19.2.0", "react-dom": "^19.2.0" },
+  "dependencies": { "fflate": "0.8.3", "jsbarcode": "3.12.3", "lpapi-ble": "1.8.261015" },
+  "devDependencies": {
+    "@playwright/test": "1.62.1",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "antd": "6.3.0",
+    "react": "19.2.5",
+    "react-dom": "19.2.5",
+    "typescript": "~6.0.3",
+    "vite": "8.3.8"
+  }
+}

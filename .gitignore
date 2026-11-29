@@ -1,0 +1,9 @@
+node_modules/
+dist/
+lib/
+local/
+playwright-report/
+test-results/
+*.tgz
+.env*
+.DS_Store
