@@ -29,7 +29,7 @@ LABEL_ARTIFACT_KEY=$(cat "$state_dir/artifact-key") \
 if [[ "$commit" != "$(main_commit)" ]]; then exit 0; fi
 
 ssh -i "$state_dir/deploy-key" -o IdentitiesOnly=yes -o BatchMode=yes \
-  -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$state_dir/known_hosts" \
+  -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=\"$state_dir/known_hosts\"" \
   -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
   -- "$target" "deploy $commit" < "$temporary/dist.zip"
 printf '%s\n' "$commit" > "$temporary/published"
