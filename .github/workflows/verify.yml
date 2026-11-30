@@ -1,0 +1,69 @@
+name: Verify label workbench
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: ${{ github.event_name == 'push' && 'workbench-main-release' || github.run_id }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build the workbench
+        run: npm run build
+      - name: Test the label API
+        run: npm test
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Test printing in Chromium
+        run: npm run test:e2e
+      - name: Publish verified main build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          DEPLOY_TARGET: ${{ vars.LABEL_DEPLOY_TARGET }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.LABEL_DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_KEY: ${{ secrets.LABEL_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          current_main=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [[ -z "$current_main" ]]; then
+            echo "Could not determine the current main commit" >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_SHA" != "$current_main" ]]; then
+            echo "Skipping a superseded main commit"
+            exit 0
+          fi
+          : "${DEPLOY_TARGET:?Missing deployment target}"
+          : "${DEPLOY_KNOWN_HOSTS:?Missing pinned SSH host key}"
+          : "${DEPLOY_KEY:?Missing deployment key}"
+          umask 077
+          publish_dir=$(mktemp -d)
+          trap 'rm -rf "$publish_dir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$publish_dir/key"
+          unset DEPLOY_KEY
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$publish_dir/known_hosts"
+          (cd dist && zip -q "$publish_dir/dist.zip" index.html assets/* .vite/license.md)
+          ssh -i "$publish_dir/key" -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$publish_dir/known_hosts" -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            -- "$DEPLOY_TARGET" "deploy $GITHUB_SHA" < "$publish_dir/dist.zip"
