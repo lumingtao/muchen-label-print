@@ -38,8 +38,7 @@ jobs:
       - name: Publish verified main build
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
-          DEPLOY_TARGET: ${{ vars.LABEL_DEPLOY_TARGET }}
-          DEPLOY_KNOWN_HOSTS: ${{ vars.LABEL_DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_URL: ${{ vars.LABEL_DEPLOY_URL }}
           DEPLOY_KEY: ${{ secrets.LABEL_DEPLOY_KEY }}
         run: |
           set -euo pipefail
@@ -52,18 +51,21 @@ jobs:
             echo "Skipping a superseded main commit"
             exit 0
           fi
-          : "${DEPLOY_TARGET:?Missing deployment target}"
-          : "${DEPLOY_KNOWN_HOSTS:?Missing pinned SSH host key}"
+          : "${DEPLOY_URL:?Missing HTTPS deployment URL}"
           : "${DEPLOY_KEY:?Missing deployment key}"
           umask 077
           publish_dir=$(mktemp -d)
           trap 'rm -rf "$publish_dir"' EXIT
           printf '%s\n' "$DEPLOY_KEY" > "$publish_dir/key"
           unset DEPLOY_KEY
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$publish_dir/known_hosts"
           (cd dist && zip -q "$publish_dir/dist.zip" index.html assets/* .vite/license.md)
-          ssh -i "$publish_dir/key" -o IdentitiesOnly=yes \
-            -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$publish_dir/known_hosts" -o ConnectTimeout=15 \
-            -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-            -- "$DEPLOY_TARGET" "deploy $GITHUB_SHA" < "$publish_dir/dist.zip"
+          digest=$(sha256sum "$publish_dir/dist.zip" | cut -d ' ' -f1)
+          timestamp=$(date +%s)
+          printf '%s\n' "$GITHUB_SHA" "$digest" "$timestamp" > "$publish_dir/request"
+          ssh-keygen -Y sign -q -n muchen-label-print-release -f "$publish_dir/key" "$publish_dir/request"
+          signature=$(base64 -w0 "$publish_dir/request.sig")
+          curl --silent --show-error --fail-with-body --proto '=https' \
+            --connect-timeout 15 --max-time 120 \
+            --header "X-Release-Commit: $GITHUB_SHA" --header "X-Release-SHA256: $digest" \
+            --header "X-Release-Timestamp: $timestamp" --header "X-Release-Signature: $signature" \
+            --header 'Content-Type: application/zip' --data-binary "@$publish_dir/dist.zip" "$DEPLOY_URL"
