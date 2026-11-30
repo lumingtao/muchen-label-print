@@ -5,9 +5,14 @@ import zhCN from 'antd/locale/zh_CN'
 import { createLabelHttpClient, LabelHttpError, LabelPrintFeature, newRequestId, type DraftItem, type LabelSelection } from '../src'
 import '../src/print/label-print.css'
 import './app.css'
+import { PlatformWorkbench } from './platform-workbench'
+import { PartsWorkbench } from './parts-workbench'
 
 type Client = ReturnType<typeof createLabelHttpClient>
 const draftId = 'DRAFT-01'
+const params = new URLSearchParams(location.search)
+const scope = { orderId: params.get('orderId') || undefined, unitId: params.get('unitId') || undefined,
+  q: params.get('q') || undefined }
 
 function DraftWorkbench({ client }: { client: Client }) {
   const [items, setItems] = useState<DraftItem[]>([])
@@ -78,11 +83,10 @@ function Demo() {
   const client = useMemo(() => createLabelHttpClient({
     headers: () => token ? { Authorization: 'Bearer ' + token } : new Headers(),
   }), [token])
-  const params = new URLSearchParams(location.search)
   const draft = params.get('draftId') === draftId
 
   useEffect(() => {
-    void fetch('/app-config.json').then(response => {
+    void fetch('./app-config.json').then(response => {
       if (!response.ok) throw new Error('无法读取工作台配置。')
       return response.json()
     }).then(config => setTokenRequired(config.tokenRequired)).catch(() => setError('无法读取工作台配置。'))
@@ -107,7 +111,17 @@ function Demo() {
     </form>}
     {tokenRequired !== undefined && (!tokenRequired || token) && (draft ? <DraftWorkbench client={client} />
       : <LabelPrintFeature api={client}
-        scope={{ orderId: params.get('orderId') || undefined, unitId: params.get('unitId') || undefined }} />)}
+        scope={scope} />)}
   </main>
 }
-createRoot(document.getElementById('root')!).render(<ConfigProvider locale={zhCN}><App><Demo /></App></ConfigProvider>)
+function Workbench() {
+  const source = params.get('source')
+  if (source === 'parts' || (!source && new URL('../', location.href).pathname === '/parts/')) {
+    return <PartsWorkbench scope={scope} />
+  }
+  if (source === 'platform') return <PlatformWorkbench scope={scope} />
+  if (source) return <main className="demo-section"><Alert type="error" showIcon title="此工作台未配置该来源系统。" /></main>
+  return <Demo />
+}
+
+createRoot(document.getElementById('root')!).render(<ConfigProvider locale={zhCN}><App><Workbench /></App></ConfigProvider>)
