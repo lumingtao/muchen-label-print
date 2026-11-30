@@ -126,6 +126,13 @@ export function PlatformWorkbench({ scope }: { scope: LabelScope }) {
     },
   }), [accountId])
 
+  function updateSearch(value: string) {
+    setQuery(value)
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: 'muchen-label-print:search', query: value }, window.location.origin)
+    }
+  }
+
   const login = new URL('/label-print-login', location.origin)
   for (const [key, value] of Object.entries({ ...scope, q: query })) if (value) login.searchParams.set(key, value)
   const pendingKey = pendingPrefix + accountId
@@ -144,6 +151,6 @@ export function PlatformWorkbench({ scope }: { scope: LabelScope }) {
     {!loading && !loginRequired && accountId !== undefined && !anotherAccountPending &&
       <LabelPrintFeature key={accountId} api={api} scope={scope} paginated
         formatPrice={price => price == null ? '' : '¥' + priceFormat.format(price)}
-        onSearchChange={setQuery} pendingStorageKey={pendingKey} />}
+        onSearchChange={updateSearch} pendingStorageKey={pendingKey} />}
   </main>
 }

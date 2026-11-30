@@ -5,6 +5,7 @@ import { createLabelHttpClient, LabelPrintFeature, type LabelScope } from '../sr
 type Account = { id?: number; username: string; must_change_password?: boolean }
 type Session = { user?: Account }
 
+const embedded = window.parent !== window
 const parts = new URL('../', window.location.href)
 const endpoint = (path: string) => new URL('api/' + path, parts).href
 const pendingPrefix = `muchen-label-pending:${parts.pathname}:`
@@ -89,6 +90,11 @@ export function PartsWorkbench({ scope }: { scope: LabelScope }) {
     },
   }), [actor])
 
+  function updateSearch(value: string) {
+    setQuery(value)
+    if (embedded) window.parent.postMessage({ type: 'muchen-label-print:search', query: value }, window.location.origin)
+  }
+
   const login = new URL(parts)
   login.searchParams.set('label-print-login', '1')
   for (const [key, value] of Object.entries({ ...scope, q: query })) if (value) login.searchParams.set(key, value)
@@ -103,11 +109,14 @@ export function PartsWorkbench({ scope }: { scope: LabelScope }) {
       </div>} /></div>}
     {loginRequired && !accountChanged && !previousAccountPending && <div className="demo-section"><Alert type="warning" showIcon title="请登录拆机配件管理"
       description="请使用原员工账号继续，登录后会返回当前标签范围。"
-      action={<Button href={login.href}>前往拆件登录</Button>} /></div>}
+      action={<div>
+        <Button href={login.href} target={embedded ? '_blank' : undefined} rel={embedded ? 'noopener noreferrer' : undefined}>前往拆件登录</Button>
+        {embedded && <Button onClick={() => setSessionVersion(value => value + 1)}>重新连接</Button>}
+      </div>} /></div>}
     {sessionError && <div className="demo-section"><Alert type="error" showIcon title={sessionError}
       action={<Button onClick={() => setSessionVersion(value => value + 1)}>重试连接</Button>} /></div>}
     {loading && <Spin aria-label="正在确认员工会话" />}
     {actor && !account?.must_change_password && !previousAccountPending && <LabelPrintFeature key={actor} api={api} scope={scope}
-      onSearchChange={setQuery} pendingStorageKey={pendingPrefix + actor} />}
+      onSearchChange={updateSearch} pendingStorageKey={pendingPrefix + actor} />}
   </main>
 }

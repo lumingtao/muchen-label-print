@@ -37,7 +37,6 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
   const items = loaded ?? []
   const [batchSelection, setSelected] = useState<string[] | null>(null)
   const [previewId, setPreviewId] = useState<string>()
-  const previewRef = useRef<HTMLElement>(null)
   const [loading, setLoading] = useState(true)
   const [query, setQuery] = useState<string>()
   const [page, setPage] = useState(1)
@@ -96,9 +95,8 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
     setPage(next)
   }
 
-  function showPreview(item: LabelItem, scroll: boolean) {
+  function showPreview(item: LabelItem) {
     setPreviewId(item.id)
-    if (scroll) previewRef.current?.scrollIntoView({ block: 'nearest' })
   }
 
   function rememberPending(task: PendingConfirmation | null) {
@@ -149,7 +147,7 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
     setSaving(true)
     setSaveError('')
     setCanClearPending(false)
-    if (item) showPreview(item, false)
+    if (item) showPreview(item)
     try {
       const sent = new Set(await job.open(targets.map(fields)))
       const recorded = targets.filter(target => sent.has(target.code))
@@ -205,7 +203,7 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
     {loading ? <Spin tip="正在读取标签"><div style={{ minHeight: 120 }} /></Spin> : <>
       <LabelPrintPanel job={job} labels={labels} disabled={saving || !!pending} bluefyUrl={bluefyUrl}
         mobileHeaders={['物料码', '机型及配件', '成色', '售价']}
-        previewLabel={preview && fields(preview)} previewRef={previewRef} />
+        previewLabel={preview && fields(preview)} />
       <section className="batch-label-range" aria-label="打印范围">
         <h2 style={{ fontSize: 18 }}>打印范围 · 已选 {checked.length} 件</h2>
         {pageInfo && <p role="status">共 {pageInfo.total} 件 · 第 {pageInfo.page} / {pages} 页</p>}
@@ -215,14 +213,14 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
             onChange={event => setSelected(event.target.checked ? items.map(item => item.id) : [])}>
             {pages > 1 ? '全选本页' : '全选'}
           </Checkbox>
-          <ul className="batch-label-rows">
+          <ul className="batch-label-rows" aria-label="可打印单件">
             {items.map(item => <li className="batch-label-row" key={item.id}>
                 <Checkbox aria-label={`选择 ${item.part} ${item.code}`} checked={checked.includes(item.id)}
                   disabled={locked}
                   onChange={event => setSelected(event.target.checked ? [...checked, item.id] : checked.filter(id => id !== item.id))} />
                 <button type="button" className="batch-label-row-text label-row-preview"
                   aria-label={`预览 ${item.part} ${item.code}`} aria-pressed={preview?.id === item.id}
-                  disabled={locked} onClick={() => showPreview(item, true)}>
+                  disabled={locked} onClick={() => showPreview(item)}>
                   <strong>{item.part} · {item.model}</strong><code>{item.code}</code>
                 </button>
                 <div className="label-row-actions">

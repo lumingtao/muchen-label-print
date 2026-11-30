@@ -65,6 +65,15 @@ test('system print renders batch pages and automatically records once despite a 
   })
   await page.goto(demo + '/?orderId=BATCH-01')
   await expect(page.locator('.label-barcode rect').nth(8)).toBeVisible()
+  const list = page.getByRole('list', { name: '可打印单件' })
+  await expect(list.getByRole('listitem')).toHaveCount(24)
+  expect(await list.evaluate(element => {
+    element.scrollTop = element.scrollHeight
+    return element.scrollTop
+  })).toBeGreaterThan(0)
+  await page.getByRole('checkbox', { name: '全选', exact: true }).uncheck()
+  await mark(page, first).check()
+  await mark(page, second).check()
   await page.getByLabel('纸宽（mm）').fill('42')
   await page.getByLabel('每件份数').fill('2')
   await page.getByRole('button', { name: '系统批量打印' }).click()
@@ -151,7 +160,7 @@ test('row preview and direct print keep the batch selection independent', async 
   await preview.focus()
   await preview.press('Enter')
   await expect(preview).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.getByRole('img', { name: '物料码 ' + second + ' 条形码' })).toBeInViewport()
+  await expect(page.getByRole('img', { name: '物料码 ' + second + ' 条形码' })).toBeAttached()
   await expect(mark(page, second)).not.toBeChecked()
   await expect(mark(page, first)).toBeChecked()
   await expect(mark(page, third)).toBeChecked()
@@ -228,6 +237,10 @@ test('Bluetooth interruption records accepted items and leaves the remaining ite
     `,
   }))
   await page.goto(demo)
+  await page.getByRole('checkbox', { name: '全选', exact: true }).uncheck()
+  await mark(page, first).check()
+  await mark(page, second).check()
+  await mark(page, third).check()
   await page.getByRole('button', { name: '连接 DP26' }).click()
   await expect(page.getByRole('status')).toContainText('已连接 DP26 test')
   await page.getByRole('button', { name: '蓝牙批量打印' }).click()

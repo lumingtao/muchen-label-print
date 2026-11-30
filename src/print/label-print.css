@@ -88,7 +88,15 @@
 }
 .batch-label-range-heading h3 { margin: 0; font-size: 15px; }
 .batch-label-range-heading > span, .batch-label-range > p, .batch-label-row-text > code { color: var(--batch-muted); }
-.batch-label-rows { margin: 12px 0 0; padding: 0; list-style: none; }
+.batch-label-rows {
+  box-sizing: border-box;
+  max-height: clamp(220px, 38dvh, 440px);
+  margin: 12px 0 0;
+  padding: 0 8px 0 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
 .batch-label-row {
   display: flex;
   align-items: center;

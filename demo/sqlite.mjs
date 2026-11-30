@@ -3,6 +3,14 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 const fields = 'id, code, model, part, grade, price, prints, status, printable'
+const sampleParts = [
+  ['显示组件', 'A', 88],
+  ['电源组件', 'B', 35],
+  ['外壳组件', 'A', 42],
+  ['接口组件', 'C', 20],
+  ['散热组件', 'B', 26],
+  ['扬声器组件', 'A', 32],
+]
 const seed = [
   ['sample-1', 'BATCH-01', null, '000001000001', '示例设备 A', '显示组件', 'A', 88, '可打印', 1],
   ['sample-2', 'BATCH-01', null, '000001000002', '示例设备 A', '电源组件', 'B', 35, '可打印', 1],
@@ -10,6 +18,12 @@ const seed = [
   ['sample-4', 'BATCH-02', null, '000001000004', '示例设备 B', '接口组件', 'C', 20, '已关闭', 0],
   ['draft-1', null, 'DRAFT-01', null, '示例设备 C', '显示组件', 'A', 63, '草稿', 1],
   ['draft-2', null, 'DRAFT-01', null, '示例设备 C', '电源组件', 'B', 28, '草稿', 1],
+  ...Array.from({ length: 22 }, (_, index) => {
+    const serial = String(index + 5).padStart(6, '0')
+    const [part, grade, price] = sampleParts[index % sampleParts.length]
+    const model = ['示例设备 A', '示例设备 B', '示例设备 C', '示例设备 D'][Math.floor(index / sampleParts.length)]
+    return [`sample-scroll-${serial}`, 'BATCH-01', null, `000001${serial}`, model, part, grade, price, '可打印', 1]
+  }),
 ]
 
 export function openDemoStore(path) {
