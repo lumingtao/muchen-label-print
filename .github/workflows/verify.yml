@@ -35,37 +35,21 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Test printing in Chromium
         run: npm run test:e2e
-      - name: Publish verified main build
+      - name: Encrypt verified main build
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
-          DEPLOY_URL: ${{ vars.LABEL_DEPLOY_URL }}
-          DEPLOY_KEY: ${{ secrets.LABEL_DEPLOY_KEY }}
+          LABEL_ARTIFACT_KEY: ${{ secrets.LABEL_ARTIFACT_KEY }}
         run: |
           set -euo pipefail
-          current_main=$(git ls-remote origin refs/heads/main | cut -f1)
-          if [[ -z "$current_main" ]]; then
-            echo "Could not determine the current main commit" >&2
-            exit 1
-          fi
-          if [[ "$GITHUB_SHA" != "$current_main" ]]; then
-            echo "Skipping a superseded main commit"
-            exit 0
-          fi
-          : "${DEPLOY_URL:?Missing HTTPS deployment URL}"
-          : "${DEPLOY_KEY:?Missing deployment key}"
-          umask 077
-          publish_dir=$(mktemp -d)
-          trap 'rm -rf "$publish_dir"' EXIT
-          printf '%s\n' "$DEPLOY_KEY" > "$publish_dir/key"
-          unset DEPLOY_KEY
-          (cd dist && zip -q "$publish_dir/dist.zip" index.html assets/* .vite/license.md)
-          digest=$(sha256sum "$publish_dir/dist.zip" | cut -d ' ' -f1)
-          timestamp=$(date +%s)
-          printf '%s\n' "$GITHUB_SHA" "$digest" "$timestamp" > "$publish_dir/request"
-          ssh-keygen -Y sign -q -n muchen-label-print-release -f "$publish_dir/key" "$publish_dir/request"
-          signature=$(base64 -w0 "$publish_dir/request.sig")
-          curl --silent --show-error --fail-with-body --proto '=https' \
-            --connect-timeout 15 --max-time 120 \
-            --header "X-Release-Commit: $GITHUB_SHA" --header "X-Release-SHA256: $digest" \
-            --header "X-Release-Timestamp: $timestamp" --header "X-Release-Signature: $signature" \
-            --header 'Content-Type: application/zip' --data-binary "@$publish_dir/dist.zip" "$DEPLOY_URL"
+          (cd dist && zip -q "$RUNNER_TEMP/dist.zip" index.html assets/* .vite/license.md)
+          node deploy/release-archive.mjs encrypt "$GITHUB_SHA" "$RUNNER_TEMP/dist.zip" "$RUNNER_TEMP/dist.enc"
+          rm "$RUNNER_TEMP/dist.zip"
+      - name: Upload encrypted build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: workbench-${{ github.sha }}
+          path: ${{ runner.temp }}/dist.enc
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
