@@ -59,8 +59,7 @@ def switch_current(target, stage):
     link.replace(ROOT / 'current')
 
 
-def check_http(release, assets):
-    hostname = os.environ['LABEL_DEPLOY_HOSTNAME']
+def check_http(release, assets, hostname):
     checks = {asset: hashlib.sha256((release / 'dist' / asset).read_bytes()).digest()
               for asset in ('index.html', *assets)}
     for entry in ENTRIES:
@@ -76,7 +75,7 @@ def check_http(release, assets):
                 raise RuntimeError(f'Unexpected content at {path}')
 
 
-def publish(commit):
+def publish(commit, hostname):
     with tempfile.TemporaryDirectory(prefix='.publish-', dir=ROOT / 'releases') as temporary:
         stage = Path(temporary)
         archive_path = stage / 'dist.zip'
@@ -96,7 +95,7 @@ def publish(commit):
             staged_release.rename(release)
             switch_current(release, stage)
             try:
-                check_http(release, assets)
+                check_http(release, assets, hostname)
             except BaseException:
                 switch_current(previous, stage)
                 print(f'Rolled back to {previous.name}', file=sys.stderr)
@@ -105,8 +104,12 @@ def publish(commit):
 
 
 if __name__ == '__main__':
-    command = re.fullmatch(r'deploy ([0-9a-f]{40})', os.environ.get('SSH_ORIGINAL_COMMAND', ''))
-    if not command:
-        sys.exit('Expected deploy followed by a Git commit SHA')
+    if len(sys.argv) != 3:
+        sys.exit('Usage: muchen-label-print-publish <commit SHA> <HTTPS hostname>')
+    commit, hostname = sys.argv[1:]
+    if not re.fullmatch(r'[0-9a-f]{40}', commit) or not re.fullmatch(
+        r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+', hostname
+    ):
+        sys.exit('Expected a Git commit SHA and an HTTPS hostname')
     os.umask(0o022)
-    publish(command[1])
+    publish(commit, hostname)
