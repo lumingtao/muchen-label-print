@@ -205,7 +205,7 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
         mobileHeaders={['物料码', '机型及配件', '成色', '售价']}
         previewLabel={preview && fields(preview)} />
       <section className="batch-label-range" aria-label="打印范围">
-        <h2 style={{ fontSize: 18 }}>打印范围 · 已选 {checked.length} 件</h2>
+        <h2 style={{ fontSize: 18 }}>打印范围 · 已选 {checked.length}/{pageInfo?.total ?? items.length} 件</h2>
         {pageInfo && <p role="status">共 {pageInfo.total} 件 · 第 {pageInfo.page} / {pages} 页</p>}
         {items.length ? <>
           <Checkbox disabled={locked} checked={checked.length === items.length}

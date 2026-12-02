@@ -72,8 +72,11 @@ test('system print renders batch pages and automatically records once despite a 
     return element.scrollTop
   })).toBeGreaterThan(0)
   await page.getByRole('checkbox', { name: '全选', exact: true }).uncheck()
+  const rangeHeading = page.getByRole('heading', { name: /^打印范围/ })
+  await expect(rangeHeading).toHaveText('打印范围 · 已选 0/24 件')
   await mark(page, first).check()
   await mark(page, second).check()
+  await expect(rangeHeading).toHaveText('打印范围 · 已选 2/24 件')
   await page.getByLabel('纸宽（mm）').fill('42')
   await page.getByLabel('每件份数').fill('2')
   await page.getByRole('button', { name: '系统批量打印' }).click()
