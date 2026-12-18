@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Alert, App, Button, Checkbox, ConfigProvider, Input, Space } from 'antd'
+import { Alert, App, Button, Checkbox, ConfigProvider, Input, Space, Tag } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { createLabelHttpClient, LabelHttpError, LabelPrintFeature, newRequestId, type DraftItem, type LabelSelection } from '../src'
+import { createLabelHttpClient, LabelHttpError, LabelPrintFeature, newRequestId, type DraftItem, type LabelPrintActivity, type LabelSelection } from '../src'
 import '../src/print/label-print.css'
 import './app.css'
 import { PlatformWorkbench } from './platform-workbench'
@@ -76,20 +76,62 @@ function DraftWorkbench({ client }: { client: Client }) {
   </>
 }
 
+function PrintTimeline({ client, revision }: { client: Client; revision: number }) {
+  const [entries, setEntries] = useState<LabelPrintActivity[]>()
+  const [failed, setFailed] = useState(false)
+  const [refresh, setRefresh] = useState(0)
+  useEffect(() => {
+    let current = true
+    void client.listPrintActivity().then(({ items }) => {
+      if (current) { setEntries(items); setFailed(false) }
+    }).catch(() => { if (current) setFailed(true) })
+    return () => { current = false }
+  }, [client, revision, refresh])
+  return <section className="demo-section" aria-label="打印活动">
+    <h2>打印活动 <Tag color="blue">实验</Tag></h2>
+    <p>只表示标签已提交并登记，不代表实际出纸。</p>
+    {failed ? <Alert type="warning" showIcon title="暂时无法读取打印活动。"
+      action={<Button onClick={() => setRefresh(value => value + 1)}>重试</Button>} /> :
+      !entries ? <p>正在读取打印活动…</p> : !entries.length ? <p>暂无打印登记。</p> :
+        <ol>{entries.map(({ occurredAt, count }, index) =>
+          <li key={occurredAt + ':' + index}>
+            标签已提交并登记 · {count} 件 · <time dateTime={occurredAt}>{new Date(occurredAt).toLocaleString('zh-CN')}</time>
+          </li>)}</ol>}
+  </section>
+}
+
 function Demo() {
   const [tokenRequired, setTokenRequired] = useState<boolean>()
   const [token, setToken] = useState('')
   const [error, setError] = useState('')
-  const client = useMemo(() => createLabelHttpClient({
-    headers: () => token ? { Authorization: 'Bearer ' + token } : new Headers(),
-  }), [token])
+  const [activityExperiment, setActivityExperiment] = useState(false)
+  const [activityRevision, setActivityRevision] = useState(0)
+  const client = useMemo(() => {
+    const api = createLabelHttpClient({
+      headers: () => token ? { Authorization: 'Bearer ' + token } : new Headers(),
+    })
+    if (!activityExperiment) return api
+    async function refreshAfter<T>(operation: Promise<T>) {
+      const result = await operation
+      setActivityRevision(value => value + 1)
+      return result
+    }
+    return {
+      ...api,
+      confirm: (body: Parameters<Client['confirm']>[0]) => refreshAfter(api.confirm(body)),
+      confirmDraft: (id: string, body: Parameters<Client['confirm']>[0]) => refreshAfter(api.confirmDraft(id, body)),
+    }
+  }, [token, activityExperiment])
   const draft = params.get('draftId') === draftId
 
   useEffect(() => {
     void fetch('./app-config.json').then(response => {
       if (!response.ok) throw new Error('无法读取工作台配置。')
       return response.json()
-    }).then(config => setTokenRequired(config.tokenRequired)).catch(() => setError('无法读取工作台配置。'))
+    }).then(config => {
+      setTokenRequired(config.tokenRequired)
+      setActivityExperiment(config.activityExperiment === true && config.tokenRequired === false)
+    }).catch(() => setError('无法读取工作台配置。'))
   }, [])
 
   function login(event: FormEvent<HTMLFormElement>) {
@@ -109,6 +151,7 @@ function Demo() {
       <Input.Password id="access-token" name="token" required autoComplete="off" />
       <Button type="primary" htmlType="submit">进入工作台</Button>
     </form>}
+    {activityExperiment && <PrintTimeline client={client} revision={activityRevision} />}
     {tokenRequired !== undefined && (!tokenRequired || token) && (draft ? <DraftWorkbench client={client} />
       : <LabelPrintFeature api={client}
         scope={scope} />)}

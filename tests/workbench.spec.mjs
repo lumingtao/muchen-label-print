@@ -5,10 +5,12 @@ import { readFile } from 'node:fs/promises'
 import { strFromU8, unzipSync } from 'fflate'
 
 const test = base.extend({
-  demo: async ({}, use) => {
+  activityExperiment: [false, { option: true }],
+  demo: async ({ activityExperiment }, use) => {
     const child = spawn(process.execPath, ['demo/server.mjs'], {
       env: { ...process.env, HOST: '127.0.0.1', PORT: '0', LABEL_DB: ':memory:',
-        LABEL_OPERATOR_TOKEN: '', LABEL_VIEWER_TOKEN: '', LABEL_PUBLIC_ORIGIN: '' },
+        LABEL_OPERATOR_TOKEN: '', LABEL_VIEWER_TOKEN: '', LABEL_PUBLIC_ORIGIN: '',
+        LABEL_ACTIVITY_EXPERIMENT: activityExperiment ? '1' : '0' },
     })
     try {
       const url = await new Promise((resolve, reject) => {
@@ -276,4 +278,29 @@ test('iOS branch keeps the Bluefy link and prepares a single PNG share without r
   await expect(page.getByRole('button', { name: '分享到微打' })).toBeEnabled()
   await expect(page.getByRole('button', { name: '确认已出标' })).toHaveCount(0)
   await expect(row(page, first)).toContainText('未提交打印')
+})
+
+test.describe('opt-in label activity', () => {
+  test.use({ activityExperiment: true })
+  test('a lost registration response and retry leave one timeline note after reload', async ({ page, demo }) => {
+    await captureSystemPrint(page)
+    let attempts = 0
+    await page.route('**/api/label-print/confirm', async route => {
+      if (++attempts === 1) {
+        expect((await route.fetch()).ok()).toBeTruthy()
+        await route.abort()
+      } else await route.continue()
+    })
+    await page.goto(demo + '/?unitId=sample-1')
+    const timeline = page.getByRole('region', { name: '打印活动' })
+    await expect(timeline.getByText('暂无打印登记。')).toBeVisible()
+    await row(page, first).getByRole('button', { name: /^打印 / }).click()
+    await expect(timeline.getByRole('listitem')).toHaveCount(1)
+    await expect(timeline.getByRole('listitem')).toContainText('标签已提交并登记 · 1 件')
+    await expect(timeline).not.toContainText(first)
+    expect(attempts).toBe(2)
+    await page.reload()
+    await expect(timeline.getByRole('listitem')).toHaveCount(1)
+    await expect(timeline).toContainText('不代表实际出纸')
+  })
 })

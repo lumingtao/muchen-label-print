@@ -26,7 +26,7 @@ const seed = [
   }),
 ]
 
-export function openDemoStore(path) {
+export function openDemoStore(path, { activity = false } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(path)
   db.exec(`
@@ -48,6 +48,21 @@ export function openDemoStore(path) {
       PRIMARY KEY (principal, request_id, item_id)
     ) STRICT;
   `)
+  if (activity) db.exec(`
+    CREATE TABLE IF NOT EXISTS print_activity (
+      principal TEXT NOT NULL, request_id TEXT NOT NULL,
+      count INTEGER NOT NULL CHECK (count BETWEEN 1 AND 50),
+      occurred_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      PRIMARY KEY (principal, request_id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS print_activity_by_actor_and_time
+      ON print_activity(principal, occurred_at DESC);
+  `)
+  const appendActivity = activity && db.prepare(
+    'INSERT INTO print_activity (principal, request_id, count) VALUES (?, ?, ?)')
+  const readActivity = activity && db.prepare(`
+    SELECT count, occurred_at AS occurredAt FROM print_activity
+    WHERE principal = ? ORDER BY occurred_at DESC, rowid DESC LIMIT 10`)
   const insert = db.prepare(`INSERT OR IGNORE INTO items
     (id, order_id, draft_id, code, model, part, grade, price, status, printable)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -88,6 +103,11 @@ export function openDemoStore(path) {
         event.run(principal.id, requestId, id, codes[id], draftId ?? null)
       }
     },
+    ...(appendActivity && {
+      appendPrintActivity(principal, { requestId, count }) {
+        appendActivity.run(principal.id, requestId, count)
+      },
+    }),
     readRequest(principal, requestId) {
       const previous = request.get(principal, requestId)
       return previous && { ...previous, result: JSON.parse(previous.result) }
@@ -119,6 +139,12 @@ export function openDemoStore(path) {
     ORDER BY id LIMIT 50`)
   return {
     transact,
+    ...(readActivity && {
+      async listPrintActivity(principal) {
+        await queue
+        return readActivity.all(principal.id)
+      },
+    }),
     async listItems(_principal, { draftId = null, orderId = null, unitId = null, q = '' }) {
       await queue
       return list.all(draftId, orderId, orderId, unitId, unitId, q.toLowerCase())

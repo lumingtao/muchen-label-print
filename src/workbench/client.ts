@@ -13,6 +13,7 @@ export type DraftItem = Omit<LabelItem, 'code'> & { code: string | null }
 export type LabelScope = { orderId?: string; unitId?: string; q?: string }
 export type LabelSelection = { requestId: string; ids: string[] }
 export type LabelConfirmation = LabelSelection & { codes: Record<string, string> }
+export type LabelPrintActivity = { count: number; occurredAt: string }
 export type LabelPage = { page: number; pageSize: number; total: number }
 type LabelJobs = { items: LabelItem[] } & Partial<LabelPage>
 export type LabelPrintApi = {
@@ -61,6 +62,7 @@ export function createLabelHttpClient({ base = '/api/label-print', headers, fetc
       if (page !== undefined) params.set('page', String(page))
       return request<LabelJobs>('/jobs?' + params)
     },
+    listPrintActivity: () => request<{ items: LabelPrintActivity[] }>('/activity'),
     confirm: (body: LabelConfirmation) => request<{ result: { count: number } }>('/confirm', body),
     listDraft: (draftId: string) => request<{ items: DraftItem[] }>(draftPath(draftId) + '/items'),
     allocateDraft: (draftId: string, body: LabelSelection) => request<{ items: LabelItem[] }>(draftPath(draftId) + '/allocate', body),

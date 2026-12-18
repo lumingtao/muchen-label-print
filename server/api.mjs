@@ -82,7 +82,13 @@ export function createLabelService(adapter) {
         if (unit.code !== selection.codes[id]) conflict('CODE_CHANGED', '单件码已变化，请重新获取标签。')
       }
       await tx.recordPrints(principal, scope, selection)
-      return { count: selection.ids.length }
+      const count = selection.ids.length
+      // Append on the same transaction and never from the request replay path.
+      // A host adapter may use this as a Chatter system event or transactional outbox.
+      await tx.appendPrintActivity?.(principal, {
+        type: 'label.print_registered', requestId: selection.requestId, count,
+      })
+      return { count }
     })
   }
 
@@ -147,9 +153,10 @@ export function createLabelApi(adapter, { onError = console.error } = {}) {
         catch { throw new LabelApiError(400, 'INVALID_REQUEST', '草稿 ID 无效。') }
         requireInput(idPattern.test(draft[1]), '草稿 ID 无效。')
       }
-      const action = draft?.[2] ?? (path === '/jobs' ? 'jobs' : path === '/confirm' ? 'confirm' : undefined)
+      const action = draft?.[2] ?? (path === '/jobs' ? 'jobs' : path === '/confirm' ? 'confirm'
+        : path === '/activity' && adapter.listPrintActivity ? 'activity' : undefined)
       if (!action) throw new LabelApiError(404, 'NOT_FOUND', '接口不存在。')
-      const read = action === 'jobs' || action === 'items'
+      const read = action === 'jobs' || action === 'items' || action === 'activity'
       if (req.method !== (read ? 'GET' : 'POST')) {
         res.setHeader('Allow', read ? 'GET' : 'POST')
         throw new LabelApiError(405, 'METHOD_NOT_ALLOWED', '请求方法不支持。')
@@ -162,6 +169,10 @@ export function createLabelApi(adapter, { onError = console.error } = {}) {
       let result
       if (action === 'jobs') result = await service.list(principal, scope)
       if (action === 'items') result = await service.listDraft(principal, draft[1])
+      if (action === 'activity') {
+        const activity = await adapter.listPrintActivity(principal)
+        result = { items: activity.slice(0, 10).map(({ count, occurredAt }) => ({ count, occurredAt })) }
+      }
       if (action === 'allocate') result = await service.allocate(principal, draft[1], await readJson(req))
       if (action === 'confirm') result = { result: await service.confirm(principal, draft?.[1], await readJson(req)) }
       json(res, 200, result)
