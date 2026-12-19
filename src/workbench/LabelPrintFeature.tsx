@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Alert, Button, Checkbox, Empty, Input, Space, Spin, Tag, theme } from 'antd'
 import { LabelPrintPanel, labelPrintAction, useLabelPrint, type LabelFields } from '../print/label-print'
-import { LabelHttpError, newRequestId, type LabelConfirmation, type LabelItem, type LabelPage, type LabelPrintApi, type LabelScope } from './client'
+import { LabelHttpError, newRequestId, type LabelConfirmation, type LabelJobItem, type LabelPage, type LabelPrintApi, type LabelScope } from './client'
 
 type Props = {
   api: LabelPrintApi
@@ -22,18 +22,23 @@ function readPending(key?: string): PendingConfirmation | null {
   if (!key) return null
   try {
     const pending = JSON.parse(sessionStorage.getItem(key) ?? 'null')
-    return pending && typeof pending.body?.requestId === 'string' && Array.isArray(pending.body.ids) &&
-      pending.body.ids.length > 0 && pending.body.codes && typeof pending.batch === 'boolean' ? pending : null
+    if (!pending || typeof pending.body?.requestId !== 'string' || typeof pending.batch !== 'boolean') return null
+    const { body } = pending
+    if (body.kind === 'device') return typeof body.intakeId === 'string' && /^RX-\d+$/.test(body.intakeId) &&
+      body.code === body.intakeId && !pending.batch ? pending : null
+    return Array.isArray(body.ids) && body.ids.length > 0 && body.codes ? pending : null
   } catch { return null }
 }
 
+const confirmationIds = (body: LabelConfirmation) => body.kind === 'device' ? [body.intakeId] : body.ids
+const itemPart = (item: LabelJobItem) => item.kind === 'device' ? '整机' : item.part
 const formatDemoPrice = (price: number) => `¥${price.toFixed(2)}`
 
 export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = '标签打印', refreshKey, pendingStorageKey,
   formatPrice = formatDemoPrice, onSearchChange, paginated = false }: Props) {
   const { token } = theme.useToken()
-  const job = useLabelPrint()
-  const [loaded, setLoaded] = useState<LabelItem[]>()
+  const job = useLabelPrint(true, !!scope.intakeId)
+  const [loaded, setLoaded] = useState<LabelJobItem[]>()
   const items = loaded ?? []
   const [batchSelection, setSelected] = useState<string[] | null>(null)
   const [previewId, setPreviewId] = useState<string>()
@@ -48,12 +53,27 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
   const [canClearPending, setCanClearPending] = useState(false)
   const [pending, setPending] = useState(() => readPending(pendingStorageKey))
   const submitting = useRef(false)
-  const { orderId, unitId } = scope
+  const { orderId, unitId, intakeId } = scope
+  const exactItem = !!(unitId || intakeId)
   const q = query ?? scope.q
   const working = saving || job.printing
 
-  const list = useCallback(() => api.list({ orderId, unitId, q }, paginated && !unitId ? page : undefined),
-    [api, orderId, unitId, q, paginated, page])
+  const list = useCallback(async () => {
+    if (intakeId && (!/^RX-\d+$/.test(intakeId) || orderId || unitId || q)) throw new Error('整机打印需要一个有效来件号。')
+    const result = await api.list({ orderId, unitId, intakeId, q: intakeId ? undefined : q }, paginated && !exactItem ? page : undefined)
+    if (intakeId && (result.items.length > 1 || result.items.some(item => item.kind !== 'device' || item.id !== intakeId || item.code !== intakeId))) {
+      throw new Error('标签服务返回的来件号不匹配，已停止打印。')
+    }
+    if (intakeId && result.items.some(item => item.kind === 'device' &&
+      (!Object.hasOwn(item, 'conditionMark') || (item.conditionMark !== null && typeof item.conditionMark !== 'string') ||
+        !Object.hasOwn(item, 'imei') || !Object.hasOwn(item, 'idLocked') ||
+        (item.imei !== null && (typeof item.imei !== 'string' || !/^\d{15}$/.test(item.imei))) ||
+        (item.idLocked !== null && typeof item.idLocked !== 'boolean')))) {
+      throw new Error('拆机件管理与整机标签工作台版本不匹配，请同时更新后再打印。')
+    }
+    if (!intakeId && result.items.some(item => item.kind === 'device')) throw new Error('当前不是整机打印范围。')
+    return result
+  }, [api, orderId, unitId, intakeId, q, paginated, exactItem, page])
   useEffect(() => {
     if (working) return
     let current = true
@@ -61,7 +81,7 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
     setListError('')
     void list().then(({ items: next, page: currentPage, pageSize, total }) => {
       if (!current) return
-      setPageInfo(paginated && !unitId && currentPage && pageSize && total !== undefined
+      setPageInfo(paginated && !exactItem && currentPage && pageSize && total !== undefined
         ? { page: currentPage, pageSize, total } : undefined)
       setLoaded(next)
       setSelected(previous => !next.length ? null : previous ? previous.filter(id => next.some(item => item.id === id)) :
@@ -75,19 +95,21 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
       }
     }).finally(() => { if (current) setLoading(false) })
     return () => { current = false }
-  }, [api, list, revision, working, refreshKey])
+  }, [api, list, revision, working, refreshKey, paginated, exactItem])
 
   const checked = batchSelection ?? []
   const chosen = items.filter(item => checked.includes(item.id))
-  const fields = (item: LabelItem): LabelFields => ({
-    code: item.code, model: item.model, part: item.part, grade: item.grade, price: formatPrice(item.price),
+  const fields = (item: LabelJobItem): LabelFields => ({
+    code: item.code, model: item.model, part: itemPart(item), grade: item.kind === 'device' ? item.spec : item.grade,
+    price: item.kind === 'device' ? '' : formatPrice(item.price),
+    ...(item.kind === 'device' ? { wholeDevice: { imei: item.imei, idLocked: item.idLocked, conditionMark: item.conditionMark } } : {}),
   })
   const labels = chosen.map(fields)
   const preview = items.find(item => item.id === previewId) ?? chosen[0] ?? items[0]
   const locked = loading || working
   const printLocked = locked || !!pending
   const pages = pageInfo ? Math.max(1, Math.ceil(pageInfo.total / pageInfo.pageSize)) : 1
-  const pendingIds = new Set(pending?.body.ids)
+  const pendingIds = new Set(pending ? confirmationIds(pending.body) : [])
 
   function changePage(next: number) {
     setSelected(null)
@@ -95,7 +117,7 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
     setPage(next)
   }
 
-  function showPreview(item: LabelItem) {
+  function showPreview(item: LabelJobItem) {
     setPreviewId(item.id)
   }
 
@@ -123,7 +145,7 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
       await api.confirm(task.body)
     }
     rememberPending(null)
-    if (task.batch) setSelected(current => current?.filter(id => !task.body.ids.includes(id)) ?? null)
+    if (task.batch) setSelected(current => current?.filter(id => !confirmationIds(task.body).includes(id)) ?? null)
     setRevision(value => value + 1)
   }
 
@@ -138,7 +160,7 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
     finally { submitting.current = false; setSaving(false) }
   }
 
-  async function startPrint(item?: LabelItem) {
+  async function startPrint(item?: LabelJobItem) {
     if (!loaded || printLocked || submitting.current) return
     const targets = item ? [item] : chosen
     if (!job.canPrint(targets.length)) return
@@ -153,11 +175,11 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
       const recorded = targets.filter(target => sent.has(target.code))
       if (!recorded.length) return
 
-      const task = { batch: !item, body: {
-        requestId: newRequestId(),
-        ids: recorded.map(target => target.id),
-        codes: Object.fromEntries(recorded.map(target => [target.id, target.code])),
-      } }
+      const requestId = newRequestId()
+      const task: PendingConfirmation = intakeId
+        ? { batch: false, body: { kind: 'device', requestId, intakeId, code: recorded[0].code } }
+        : { batch: !item, body: { requestId, ids: recorded.map(target => target.id),
+          codes: Object.fromEntries(recorded.map(target => [target.id, target.code])) } }
       rememberPending(task)
       await confirmPrint(task, true)
     } catch (failure) {
@@ -179,17 +201,17 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
         {onClose && <Button disabled={locked} onClick={onClose}>返回系统</Button>}
       </div>
     </header>
-    <Input.Search key={scope.q} aria-label="搜索物料码、机型或配件" placeholder="搜索物料码、机型或配件" allowClear
+    {intakeId ? <p className="muted">来件号：<code>{intakeId}</code></p> : <Input.Search key={scope.q} aria-label="搜索物料码、机型或配件" placeholder="搜索物料码、机型或配件" allowClear
       defaultValue={scope.q} disabled={locked} onSearch={value => {
         const keyword = value.trim()
         if (paginated && (keyword !== (q ?? '') || page !== 1)) changePage(1)
         setQuery(keyword)
         onSearchChange?.(keyword)
       }}
-      style={{ maxWidth: 420, marginBottom: 12 }} />
+      style={{ maxWidth: 420, marginBottom: 12 }} />}
     {listError && <Alert type="error" showIcon title={listError} style={{ marginBottom: 12 }} />}
     {pending && <Alert type={saveError ? 'error' : 'info'} showIcon
-      title={`有 ${pending.body.ids.length} 件已提交打印，等待登记`}
+      title={`有 ${confirmationIds(pending.body).length} 件已提交打印，等待登记`}
       description={saveError || '重试登记会使用原请求，不会再次发送标签。'}
       action={<div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         <Button loading={saving} onClick={() => void retryConfirmation()}>重试登记</Button>
@@ -202,7 +224,8 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
     {!pending && saveError && <Alert type="error" showIcon title={saveError} />}
     {loading ? <Spin tip="正在读取标签"><div style={{ minHeight: 120 }} /></Spin> : <>
       <LabelPrintPanel job={job} labels={labels} disabled={saving || !!pending} bluefyUrl={bluefyUrl}
-        mobileHeaders={['物料码', '机型及配件', '成色', '售价']}
+        mobileHeaders={intakeId ? ['来件号', '机型及规格', '规格', '售价（不打印）'] : ['物料码', '机型及配件', '成色', '售价']}
+        previewPrompt={intakeId ? '当前来件没有可用的整机标签' : undefined}
         previewLabel={preview && fields(preview)} />
       <section className="batch-label-range" aria-label="打印范围">
         <h2 style={{ fontSize: 18 }}>打印范围 · 已选 {checked.length}/{pageInfo?.total ?? items.length} 件</h2>
@@ -213,19 +236,19 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
             onChange={event => setSelected(event.target.checked ? items.map(item => item.id) : [])}>
             {pages > 1 ? '全选本页' : '全选'}
           </Checkbox>
-          <ul className="batch-label-rows" aria-label="可打印单件">
+          <ul className="batch-label-rows" aria-label={intakeId ? "可打印整机" : "可打印单件"}>
             {items.map(item => <li className="batch-label-row" key={item.id}>
-                <Checkbox aria-label={`选择 ${item.part} ${item.code}`} checked={checked.includes(item.id)}
+                <Checkbox aria-label={`选择 ${itemPart(item)} ${item.code}`} checked={checked.includes(item.id)}
                   disabled={locked}
                   onChange={event => setSelected(event.target.checked ? [...checked, item.id] : checked.filter(id => id !== item.id))} />
                 <button type="button" className="batch-label-row-text label-row-preview"
-                  aria-label={`预览 ${item.part} ${item.code}`} aria-pressed={preview?.id === item.id}
+                  aria-label={`预览 ${itemPart(item)} ${item.code}`} aria-pressed={preview?.id === item.id}
                   disabled={locked} onClick={() => showPreview(item)}>
-                  <strong>{item.part} · {item.model}</strong><code>{item.code}</code>
+                  <strong>{itemPart(item)} · {item.model}</strong><code>{item.code}</code>
                 </button>
                 <div className="label-row-actions">
                   <Tag>{pendingIds.has(item.id) ? '待登记' : item.prints > 0 ? '已提交打印' : '未提交打印'}</Tag>
-                  <Button aria-label={`${item.prints ? '补打' : '打印'} ${item.part} ${item.code}`}
+                  <Button aria-label={`${item.prints ? '补打' : '打印'} ${itemPart(item)} ${item.code}`}
                     disabled={printLocked || !job.canPrint(1)} onClick={() => void startPrint(item)}>
                     {item.prints ? '补打' : '打印'}
                   </Button>

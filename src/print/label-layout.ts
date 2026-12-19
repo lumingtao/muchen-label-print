@@ -1,7 +1,32 @@
-export type LabelFields = { code: string; model: string; part: string; grade: string; price: string }
+import { barcodeBars, dotsPerMillimeter } from './label-barcode'
+
+export type LabelFields = { code: string; model: string; part: string; grade: string; price: string; wholeDevice?: { conditionMark?: string | null; imei?: string | null; idLocked?: boolean | null } }
 export type LabelSize = { width: number; height: number }
 
 export function labelLayout({ width, height }: LabelSize, label: LabelFields) {
+  if (label.wholeDevice) {
+    if (width < 40 || height < 30) throw new Error('整机标签纸至少为 40 × 30 mm。')
+    const x = Math.max(1.5, (width - 46) / 2)
+    const content = width - 2 * x
+    const row = (key: string, text: string, y: number, height: number, size: number, lines = 1) =>
+      ({ key, text, x, y, width: content, height, size, lines })
+    const { conditionMark, imei, idLocked } = label.wholeDevice
+    const barcodeDots = Math.round(content * dotsPerMillimeter)
+    const firstInk = barcodeBars(label.code, barcodeDots)[0].x
+    const inkInset = firstInk * content / barcodeDots
+    const codeRow = row('code', label.code, 26.1, 3.15, Math.min(2.6, (content - inkInset) / (label.code.length * .57)))
+    return {
+      rows: [
+        row('part', conditionMark?.trim() || '成色未登记', .7, 2.8, 2.45),
+        row('model', label.model, 3.7, 6, 2.5, 2),
+        ...(label.grade ? [row('grade', label.grade, 9.85, 2.6, 2.2)] : []),
+        row('imei', typeof imei === 'string' && /^\d{15}$/.test(imei) ? 'IMEI ' + imei : 'IMEI 未登记', 12.6, 2.75, 2.35),
+        row('id-lock', idLocked === true ? 'ID锁开启' : idLocked === false ? 'ID锁关闭' : 'ID锁未登记', 15.5, 2.75, 2.4),
+        { ...codeRow, x: x + inkInset, width: content - inkInset },
+      ],
+      barcode: { x, y: 18.65, width: content, height: 7.1 },
+    }
+  }
   const compact = height < 28
   const edge = 0.65
   const sideMargin = Math.max(1.5, (width - 46) / 2)

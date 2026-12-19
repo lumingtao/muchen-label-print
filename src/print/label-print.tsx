@@ -21,27 +21,28 @@ type Paper = { width: number | null; height: number | null }
 const defaultPaper = { width: 40, height: 30 }
 const paperKey = 'muchen-label-print.dp26.paper'
 const paperRange = { width: { min: 30, max: 54 }, height: { min: 20, max: 100 } }
+const devicePaperRange = { width: { min: 40, max: 54 }, height: { min: 30, max: 100 } }
 const maxCopies = 9
 
 function validDimension(value: number | null, range: { min: number; max: number }) {
   return value !== null && Number.isFinite(value) && value >= range.min && value <= range.max
 }
 
-function validPaper(paper: Paper): paper is { width: number; height: number } {
-  return validDimension(paper.width, paperRange.width) && validDimension(paper.height, paperRange.height)
+function validPaper(paper: Paper, range = paperRange): paper is { width: number; height: number } {
+  return validDimension(paper.width, range.width) && validDimension(paper.height, range.height)
 }
 
-function savedPaper(): Paper {
+function savedPaper(key: string, range: typeof paperRange): Paper {
   try {
-    const paper = JSON.parse(localStorage.getItem(paperKey) ?? 'null')
-    if (paper && validPaper(paper)) return paper
+    const paper = JSON.parse(localStorage.getItem(key) ?? 'null')
+    if (paper && validPaper(paper, range)) return paper
   } catch { /* Storage may be disabled in this browser. */ }
   return defaultPaper
 }
 
-export function UnitLabel({ paper, code, model, part, grade, price }: LabelFields & { paper: Paper }) {
-  const { width, height } = validPaper(paper) ? paper : defaultPaper
-  const layout = labelLayout({ width, height }, { code, model, part, grade, price })
+export function UnitLabel({ paper, code, model, part, grade, price, wholeDevice }: LabelFields & { paper: Paper }) {
+  const { width, height } = validPaper(paper, wholeDevice ? devicePaperRange : paperRange) ? paper : defaultPaper
+  const layout = labelLayout({ width, height }, { code, model, part, grade, price, wholeDevice })
   const barcode = layout.barcode
   const barcodeWidth = Math.round(barcode.width * dotsPerMillimeter)
   const barcodeHeight = Math.round(barcode.height * dotsPerMillimeter)
@@ -53,7 +54,7 @@ export function UnitLabel({ paper, code, model, part, grade, price }: LabelField
         left: `${row.x}mm`, top: `${row.y}mm`, width: `${row.width}mm`, height: `${row.height}mm`,
         fontSize: `${row.size}mm`, lineHeight: `${row.height / row.lines}mm`, '--label-lines': row.lines,
       } as CSSProperties}>{row.text}</div>)}
-    <svg xmlns="http://www.w3.org/2000/svg" className="label-barcode" role="img" aria-label={`物料码 ${code} 条形码`}
+    <svg xmlns="http://www.w3.org/2000/svg" className="label-barcode" role="img" aria-label={`${wholeDevice ? "来件号" : "物料码"} ${code} 条形码`}
       width={barcodeWidth} height={barcodeHeight} viewBox={`0 0 ${barcodeWidth} ${barcodeHeight}`}
       preserveAspectRatio="none" shapeRendering="crispEdges"
       style={{ left: `${barcode.x}mm`, top: `${barcode.y}mm`, width: `${barcode.width}mm`, height: `${barcode.height}mm` }}>
@@ -123,9 +124,11 @@ function openLabelPrint(labels: LabelFields[], paper: { width: number; height: n
   }
 }
 
-export function useLabelPrint(active = true) {
+export function useLabelPrint(active = true, wholeDevice = false) {
   const { message } = App.useApp()
-  const [paper, setPaper] = useState(savedPaper)
+  const range = wholeDevice ? devicePaperRange : paperRange
+  const sizeKey = wholeDevice ? paperKey + '-whole-device' : paperKey
+  const [paper, setPaper] = useState(() => savedPaper(sizeKey, range))
   const [copies, changeCopies] = useState<number | null>(1)
   const bluetooth = useDp26Connection()
   const canUseBluetooth = bluetoothAvailable()
@@ -138,7 +141,7 @@ export function useLabelPrint(active = true) {
   const activePrint = useRef(false)
   const [loadError, setLoadError] = useState(false)
   const closePreview = useRef<() => void>(null)
-  const hasValidPaper = validPaper(paper)
+  const hasValidPaper = validPaper(paper, range)
   const bluetoothPaperFits = !bluetooth.device || paper.width === null || paper.width <= bluetooth.device.maxWidth
   const hasValidCopies = copies !== null && Number.isInteger(copies) && copies >= 1 && copies <= maxCopies
   function canPrint(labelCount: number) {
@@ -157,8 +160,8 @@ export function useLabelPrint(active = true) {
 
   function changePaper(next: Paper) {
     setPaper(next)
-    if (validPaper(next)) {
-      try { localStorage.setItem(paperKey, JSON.stringify(next)) } catch { /* Keep the in-memory setting. */ }
+    if (validPaper(next, range)) {
+      try { localStorage.setItem(sizeKey, JSON.stringify(next)) } catch { /* Keep the in-memory setting. */ }
     }
   }
 
@@ -173,7 +176,7 @@ export function useLabelPrint(active = true) {
   }
 
   async function open(labels: LabelFields[]): Promise<string[]> {
-    if (!canPrint(labels.length) || copies === null || !validPaper(paper) || activePrint.current) return []
+    if (!canPrint(labels.length) || copies === null || !validPaper(paper, range) || activePrint.current) return []
     activePrint.current = true
     setPrinting(true)
     try {
@@ -202,7 +205,7 @@ ${error}`)
   }
 
   function exportForMobile(labels: LabelFields[], headers?: MobileLabelHeaders) {
-    if (activePrint.current || !labels.length || !hasValidCopies) return
+    if (wholeDevice || activePrint.current || !labels.length || !hasValidCopies) return
     try {
       downloadMobileLabels(labels, headers)
     } catch {
@@ -211,7 +214,7 @@ ${error}`)
   }
 
   return {
-    paper, changePaper, hasValidPaper, copies, changeCopies, hasValidCopies, canPrint, open, exportForMobile,
+    paper, range, wholeDevice, changePaper, hasValidPaper, copies, changeCopies, hasValidCopies, canPrint, open, exportForMobile,
     method, changeMethod, printing, bluetooth, canUseBluetooth, bluetoothPaperFits, appleMobile, canShareIos,
     connect, disconnect, loadError, loadBluetooth,
   }
@@ -225,11 +228,12 @@ type LabelPrintPanelProps = {
   bluefyUrl?: string
   bluefyHint?: string
   mobileHeaders?: MobileLabelHeaders
+  previewPrompt?: string
   previewLabel?: LabelFields
   previewRef?: Ref<HTMLElement>
 }
 
-export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyUrl, bluefyHint, mobileHeaders, previewLabel, previewRef }: LabelPrintPanelProps) {
+export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyUrl, bluefyHint, mobileHeaders, previewPrompt, previewLabel, previewRef }: LabelPrintPanelProps) {
   const { token } = theme.useToken()
   const paperHintId = useId()
   const [previewCode, setPreviewCode] = useState('')
@@ -246,7 +250,7 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
         {count > 0 && <span className="muted">{count} 件{job.hasValidCopies && job.copies !== null && ` · ${count * job.copies} 张`}</span>}
       </div>
       <div className="label-preview-stage">
-        {preview ? <FittedLabelPreview {...preview} paper={job.paper} /> : <p className="muted">勾选单件码后预览标签</p>}
+        {preview ? <FittedLabelPreview {...preview} paper={job.paper} /> : <p className="muted">{previewPrompt ?? '勾选单件码后预览标签'}</p>}
       </div>
       {!previewLabel && count > 1 && <Select aria-label="选择预览标签" value={preview?.code} onChange={setPreviewCode}
         options={labels.map(label => ({ value: label.code, label: `${label.part} · ${label.code}` }))} />}
@@ -289,8 +293,8 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
         <div role="group" aria-label="标签尺寸与份数" className="label-paper-fields">
           {(['width', 'height'] as const).map(key => <label key={key}>
             <span>{key === 'width' ? '纸宽（mm）' : '纸高（mm）'}</span>
-            <Input {...paperRange[key]} type="number" step="any" inputMode="decimal"
-              aria-invalid={!validDimension(job.paper[key], paperRange[key])} aria-describedby={paperHintId}
+            <Input {...job.range[key]} type="number" step="any" inputMode="decimal"
+              aria-invalid={!validDimension(job.paper[key], job.range[key])} aria-describedby={paperHintId}
               value={job.paper[key] ?? ''} disabled={locked} onChange={event =>
                 job.changePaper({ ...job.paper, [key]: event.target.valueAsNumber || null })} />
           </label>)}
@@ -300,14 +304,16 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
               onChange={event => job.changeCopies(Number.isNaN(event.target.valueAsNumber) ? null : event.target.valueAsNumber)} />
           </label>
         </div>
-        <p id={paperHintId} className="muted">{!job.hasValidPaper ? '请输入 30–54 mm 的纸宽和 20–100 mm 的纸高。'
+        <p id={paperHintId} className="muted">{!job.hasValidPaper ? (job.wholeDevice ? '整机标签纸至少为 40 × 30 mm；请输入 40–54 mm 的纸宽和 30–100 mm 的纸高。预览使用 40 × 30 mm。' : '请输入 30–54 mm 的纸宽和 20–100 mm 的纸高。')
           : !job.hasValidCopies ? `每件份数为 1–${maxCopies} 的整数。`
           : !job.bluetoothPaperFits && job.method === 'bluetooth' ? '纸宽超出当前 DP26 的打印宽度。'
           : job.method === 'ios' ? '在微打中选择与此处相同的纸张尺寸和份数。'
           : job.method === 'bluetooth' ? '填写单张标签尺寸，纸型沿用打印机设置。'
           : '系统打印时选择匹配的纸型，缩放 100%，关闭页眉页脚。'}</p>
-        <Button disabled={locked || exportDisabled || !labels.length || !job.hasValidCopies}
-          onClick={() => job.exportForMobile(labels, mobileHeaders)}>导出微打 Excel</Button>
+        {job.wholeDevice
+          ? <p className="muted">整机标签请用系统打印、DP26 蓝牙或分享图片；微打 Excel 无法保留完整字段。</p>
+          : <Button disabled={locked || exportDisabled || !labels.length || !job.hasValidCopies}
+              onClick={() => job.exportForMobile(labels, mobileHeaders)}>导出微打 Excel</Button>}
       </section>
     </div>
   </div>

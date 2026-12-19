@@ -277,3 +277,204 @@ test('iOS branch keeps the Bluefy link and prepares a single PNG share without r
   await expect(page.getByRole('button', { name: '确认已出标' })).toHaveCount(0)
   await expect(row(page, first)).toContainText('未提交打印')
 })
+
+test('Parts iframe prints the exact whole device and retries a typed receipt without a second print', async ({ page, demo }) => {
+  const id = 'RX-1002'
+  const jobs = []
+  const attempts = []
+  let popupCount = 0
+  let printed = false
+  await captureSystemPrint(page)
+  await page.addInitScript(() => {
+    const open = window.open.bind(window)
+    window.open = (...args) => {
+      const popup = open(...args); const print = popup.print
+      popup.print = () => {
+        print()
+        const range = popup.document.createRange()
+        range.selectNodeContents(popup.document.querySelector('.label-code'))
+        const ink = popup.document.querySelector('.label-barcode rect[fill="#000"]').getBoundingClientRect()
+        window.printDelta = range.getBoundingClientRect().left - ink.left
+        window.printCondition = popup.document.querySelector('.label-part').textContent
+      }
+      return popup
+    }
+  })
+  page.on('popup', () => { popupCount++ })
+  await page.route('**/host-whole-label', route => route.fulfill({ contentType: 'text/html', body: `
+    <script>
+      window.ready = []
+      window.addEventListener('message', e => {
+        if (e.origin === location.origin && e.source === document.querySelector('iframe').contentWindow) ready.push(e.data)
+      })
+    </script>
+    <iframe title="整机标签工作台" src="/?source=parts&intakeId=${id}&unitId=__parts_whole_device__"></iframe>
+  ` }))
+  await page.route('**/api/session', route => route.fulfill({ json: { user: { id: 17, username: 'label-test' } } }))
+  await page.route('**/api/label-print/jobs?**', route => {
+    jobs.push(Object.fromEntries(new URL(route.request().url()).searchParams))
+    return route.fulfill({ json: { items: [{ kind: 'device', id, code: id, model: 'iPhone 15 Pro',
+      spec: '256 GB · 原色', conditionMark: '靓机', imei: '123456789012345', idLocked: false, prints: printed ? 1 : 0, status: '待拆解' }] } })
+  })
+  await page.route('**/api/label-print/confirm', route => {
+    attempts.push(route.request().postDataJSON())
+    if (attempts.length < 3) return route.fulfill({ status: 503, json: { error: { message: '演示：登记暂不可用' } } })
+    printed = true
+    return route.fulfill({ json: { result: { count: 1 } } })
+  })
+  await page.goto(demo + '/host-whole-label')
+  const frame = page.frameLocator('iframe')
+  await expect(frame.getByRole('heading', { name: '整机标签打印' })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.ready)).toContainEqual({ type: 'muchen-label-print:intake-ready', intakeId: id, labelVersion: 3 })
+  await expect(frame.getByRole('list', { name: '可打印整机' }).getByRole('listitem')).toHaveCount(1)
+  await expect(frame.locator('.label-preview .label-code')).toHaveText(id)
+  await expect(frame.locator('.label-preview')).toContainText('256 GB · 原色')
+  await expect(frame.locator('.label-preview .label-part')).toHaveText('靓机')
+  await expect(frame.locator('.label-preview .label-imei')).toHaveText('IMEI 123456789012345')
+  await expect(frame.locator('.label-preview .label-id-lock')).toHaveText('ID锁关闭')
+  await expect(frame.locator('.label-preview')).not.toContainText(/[¥￥]/)
+  const offsets = () => frame.locator('.label-preview').evaluate(el => {
+    const row = el.querySelector('.label-code')
+    const range = document.createRange(); range.selectNodeContents(row)
+    const text = range.getBoundingClientRect()
+    const firstInk = el.querySelector('.label-barcode rect[fill="#000"]').getBoundingClientRect()
+    return { delta: text.left - firstInk.left, below: text.top >= firstInk.bottom }
+  })
+  for (const width of ['40', '54']) {
+    await frame.getByLabel('纸宽（mm）').fill(width)
+    await expect.poll(offsets).toMatchObject({ delta: expect.closeTo(0, 0), below: true })
+  }
+  const printedInside = await frame.locator('.label-imei').evaluate(el => {
+    const range = document.createRange(); range.selectNodeContents(el)
+    const text = range.getBoundingClientRect(); const box = el.getBoundingClientRect()
+    return text.left >= box.left && text.right <= box.right && text.height <= box.height
+  })
+  expect(printedInside).toBeTruthy()
+  await frame.getByLabel('纸宽（mm）').fill('39')
+  await frame.getByLabel('纸高（mm）').fill('29')
+  await expect(frame.getByText(/整机标签纸至少为 40 × 30 mm/)).toBeVisible()
+  await expect(frame.getByRole('button', { name: '打印 整机 ' + id })).toBeDisabled()
+  await expect(frame.getByRole('button', { name: '导出微打 Excel' })).toHaveCount(0)
+  await frame.getByLabel('纸宽（mm）').fill('40')
+  await frame.getByLabel('纸高（mm）').fill('30')
+  await expect(frame.locator('.label-barcode rect').nth(8)).toBeVisible()
+  await frame.getByRole('button', { name: '打印 整机 ' + id }).click()
+  await expect(frame.getByText('演示：登记暂不可用')).toBeVisible()
+  await frame.getByRole('button', { name: '重试登记' }).click()
+  await expect(frame.getByText('已提交打印', { exact: true })).toBeVisible()
+  expect(popupCount).toBe(1)
+  expect(await page.frame({url:/source=parts/}).evaluate(() => window.printDelta)).toBeCloseTo(0, 0)
+  expect(await page.frame({url:/source=parts/}).evaluate(() => window.printCondition)).toBe('靓机')
+  expect(attempts).toHaveLength(3)
+  expect(attempts[0]).toEqual({ kind: 'device', requestId: expect.any(String), intakeId: id, code: id })
+  expect(attempts[1]).toEqual(attempts[0])
+  expect(attempts[2]).toEqual(attempts[0])
+  expect(jobs.length).toBeGreaterThan(0)
+  expect(jobs.every(q => Object.keys(q).length === 1 && q.intakeId === id)).toBeTruthy()
+})
+
+test('Parts whole-device scope refuses mixed targets and an unexpected stock-unit response', async ({ page, demo }) => {
+  let jobs = 0
+  await page.route('**/api/session', route => route.fulfill({ json: { user: { id: 17, username: 'label-test' } } }))
+  await page.route('**/api/label-print/jobs?**', route => {
+    jobs++
+    return route.fulfill({ json: { items: [{ id: 'unit-1', code: '000001000001', model: '同名型号',
+      part: '显示组件', grade: 'A级', price: 20, prints: 0, status: '在库' }] } })
+  })
+  await page.goto(demo + '/?source=parts&intakeId=RX-1002&unitId=unit-1')
+  await expect(page.getByText(/不能和其他打印范围合用/)).toBeVisible()
+  expect(jobs).toBe(0)
+  await page.goto(demo + '/?source=parts&intakeId=RX-1002')
+  await expect(page.getByText(/来件号不匹配，已停止打印/)).toBeVisible()
+  await expect(page.locator('.label-barcode')).toHaveCount(0)
+  expect(jobs).toBe(1)
+})
+
+test('whole-device PNG share retains all IMEI digits and the registered lock state', async ({ page, demo }) => {
+  const id = 'RX-1002'
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'iPhone' })
+    Object.defineProperty(navigator, 'bluetooth', { value: undefined })
+    Object.defineProperty(navigator, 'canShare', { value: () => true })
+    window.drawnText = []; window.ink = []
+    const rect = CanvasRenderingContext2D.prototype.fillRect
+    CanvasRenderingContext2D.prototype.fillRect = function (x, ...params) {
+      if (this.fillStyle === '#000000') window.ink.push(x)
+      return rect.call(this, x, ...params)
+    }
+    const fill = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function (text, ...params) {
+      window.drawnText.push(text); if (text === 'RX-1002') window.rxX = params[0]; return fill.call(this, text, ...params)
+    }
+    Object.defineProperty(navigator, 'share', { value: async ({ files }) => {
+      const file = files[0]; const bitmap = await createImageBitmap(file)
+      window.shared = { name: file.name, width: bitmap.width, height: bitmap.height, text: window.drawnText, delta: window.rxX - Math.min(...window.ink) }
+    } })
+  })
+  await page.route('**/api/session', route => route.fulfill({ json: { user: { id: 17, username: 'label-test' } } }))
+  await page.route('**/api/label-print/jobs?**', route => route.fulfill({ json: { items: [
+    { kind: 'device', id, code: id, model: 'iPhone 15 Pro', spec: '128 GB · 黑色', conditionMark: '小花',
+      imei: '123456789012345', idLocked: true, prints: 0, status: '待拆解' },
+  ] } }))
+  let registrations = 0
+  await page.route('**/api/label-print/confirm', route => { registrations++; return route.abort() })
+  await page.goto(demo + '/?source=parts&intakeId=' + id)
+  await page.getByRole('button', { name: '分享到微打' }).click()
+  await expect.poll(() => page.evaluate(() => window.shared)).toMatchObject({
+    name: 'DP26-' + id + '.png', width: 320, height: 240, delta: 0,
+    text: expect.arrayContaining(['小花', 'IMEI 123456789012345', 'ID锁开启', id]),
+  })
+  expect(registrations).toBe(0)
+})
+
+test('whole-device DP26 drawing receives explicit unregistered rows without touching code', async ({ page, demo }) => {
+  const id = 'RX-1002'
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'bluetooth', { value: { getDevices: async () => [] } })
+    window.dp26Rows = []
+  })
+  await page.route('**/assets/index.esm-*.js', route => route.fulfill({ contentType: 'text/javascript', body: `
+    let connected=false;
+    export const LPA_Result={OK:0};
+    export class LPAPI {
+      static getInstance(){return new LPAPI()}
+      async requestDevice(){return {statusCode:0,resultInfo:[{name:'DP26 fixture',deviceId:'fixture'}]}}
+      async openPrinter(){connected=true;return {statusCode:0}}
+      isPrinterOpened(){return connected}
+      getPrinterWidthMM(){return 48}
+      startJob(){return true}
+      drawText(row){window.dp26Rows.push(row);return true}
+      drawImage({image,x}){
+        window.dp26Barcode={width:image.width,height:image.height}
+        const pixels=image.getContext('2d').getImageData(0,0,image.width,1).data;
+        for(let j=0;j<image.width;j++) if(pixels[4*j]<128) {window.dp26InkX=x+j/8;break}
+        return true
+      }
+      async commitJob(){return {statusCode:0}}
+      stopPrint(){}
+      abortJob(){}
+    }
+  ` }))
+  await page.route('**/api/session', route => route.fulfill({ json: { user: { id: 17, username: 'label-test' } } }))
+  let sent = 0
+  await page.route('**/api/label-print/jobs?**', route => route.fulfill({ json: { items: [
+    { kind: 'device', id, code: id, model: 'iPhone 15 Pro', spec: '', conditionMark: null, imei: null,
+      idLocked: null, prints: sent, status: '待拆解' },
+  ] } }))
+  await page.route('**/api/label-print/confirm', route => {
+    expect(route.request().postDataJSON()).toMatchObject({ kind: 'device', intakeId: id, code: id })
+    sent++
+    return route.fulfill({ json: { result: { count: 1 } } })
+  })
+  await page.goto(demo + '/?source=parts&intakeId=' + id)
+  await page.getByRole('button', { name: '连接 DP26' }).click()
+  await expect(page.getByRole('status')).toContainText('已连接 DP26 fixture')
+  await page.getByRole('button', { name: '打印 整机 ' + id }).click()
+  await expect(page.getByText('已提交打印', { exact: true })).toBeVisible()
+  const result = await page.evaluate(() => ({ rows: window.dp26Rows, bars: window.dp26Barcode, inkX: window.dp26InkX }))
+  expect(result.rows.map(row => row.text)).toEqual(expect.arrayContaining(['成色未登记', 'IMEI 未登记', 'ID锁未登记', id]))
+  expect(result.rows.every(row => row.y + row.height <= 30)).toBeTruthy()
+  expect(result.bars).toEqual({ width: 296, height: 57 })
+  expect(result.rows.find(row => row.text === id).x).toBeCloseTo(result.inkX, 5)
+  expect(sent).toBe(1)
+})

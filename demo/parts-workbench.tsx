@@ -46,6 +46,12 @@ export function PartsWorkbench({ scope }: { scope: LabelScope }) {
   const actor = account && accountId(account)
 
   useEffect(() => {
+    if (embedded && scope.intakeId) window.parent.postMessage({
+      type: 'muchen-label-print:intake-ready', intakeId: scope.intakeId, labelVersion: 3,
+    }, window.location.origin)
+  }, [scope.intakeId])
+
+  useEffect(() => {
     let current = true
     setLoading(true)
     setSessionError('')
@@ -117,6 +123,7 @@ export function PartsWorkbench({ scope }: { scope: LabelScope }) {
       action={<Button onClick={() => setSessionVersion(value => value + 1)}>重试连接</Button>} /></div>}
     {loading && <Spin aria-label="正在确认员工会话" />}
     {actor && !account?.must_change_password && !previousAccountPending && <LabelPrintFeature key={actor} api={api} scope={scope}
+      title={scope.intakeId ? '整机标签打印' : undefined}
       onSearchChange={updateSearch} pendingStorageKey={pendingPrefix + actor} />}
   </main>
 }

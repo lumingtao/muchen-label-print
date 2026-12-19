@@ -49,6 +49,6 @@ export function shareIosLabel(paper: LabelSize, label: LabelFields) {
   const file = new File([Uint8Array.from(png, byte => byte.charCodeAt(0))],
     `DP26-${label.code}.png`, { type: 'image/png' })
   const data = { files: [file] }
-  if (!navigator.canShare?.(data)) throw new Error('请用 Safari 打开标签工作台后重试，或导出微打 Excel。')
+  if (!navigator.canShare?.(data)) throw new Error(label.wholeDevice ? '请用 Safari 打开标签工作台后重试，或改用系统打印。' : '请用 Safari 打开标签工作台后重试，或导出微打 Excel。')
   return navigator.share(data)
 }

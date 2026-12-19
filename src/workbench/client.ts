@@ -9,12 +9,28 @@ export type LabelItem = {
   status: string
 }
 
+export type DeviceLabelItem = {
+  kind: 'device'
+  id: string
+  code: string
+  model: string
+  spec: string
+  conditionMark?: string | null
+  imei?: string | null
+  idLocked?: boolean | null
+  prints: number
+  status: string
+}
+export type LabelJobItem = (LabelItem & { kind?: 'unit' }) | DeviceLabelItem
+
 export type DraftItem = Omit<LabelItem, 'code'> & { code: string | null }
-export type LabelScope = { orderId?: string; unitId?: string; q?: string }
+export type LabelScope = { orderId?: string; unitId?: string; intakeId?: string; q?: string }
 export type LabelSelection = { requestId: string; ids: string[] }
-export type LabelConfirmation = LabelSelection & { codes: Record<string, string> }
+export type UnitLabelConfirmation = LabelSelection & { kind?: never; codes: Record<string, string> }
+export type DeviceLabelConfirmation = { kind: 'device'; requestId: string; intakeId: string; code: string }
+export type LabelConfirmation = UnitLabelConfirmation | DeviceLabelConfirmation
 export type LabelPage = { page: number; pageSize: number; total: number }
-type LabelJobs = { items: LabelItem[] } & Partial<LabelPage>
+type LabelJobs = { items: LabelJobItem[] } & Partial<LabelPage>
 export type LabelPrintApi = {
   list(scope: LabelScope, page?: number): Promise<LabelJobs>
   confirm(request: LabelConfirmation): Promise<{ result: { count: number } }>
@@ -35,7 +51,7 @@ export function createLabelHttpClient({ base = '/api/label-print', headers, fetc
   headers?: () => HeadersInit | Promise<HeadersInit>
   fetcher?: typeof fetch
 } = {}) {
-  async function request<T>(path: string, body?: LabelSelection): Promise<T> {
+  async function request<T>(path: string, body?: LabelSelection | DeviceLabelConfirmation): Promise<T> {
     const requestHeaders = new Headers(await headers?.())
     if (body) requestHeaders.set('Content-Type', 'application/json')
     const response = await fetcher(base + path, {
@@ -57,6 +73,7 @@ export function createLabelHttpClient({ base = '/api/label-print', headers, fetc
       const params = new URLSearchParams()
       if (scope.orderId) params.set('orderId', scope.orderId)
       if (scope.unitId) params.set('unitId', scope.unitId)
+      if (scope.intakeId) params.set('intakeId', scope.intakeId)
       if (scope.q) params.set('q', scope.q)
       if (page !== undefined) params.set('page', String(page))
       return request<LabelJobs>('/jobs?' + params)
@@ -64,7 +81,7 @@ export function createLabelHttpClient({ base = '/api/label-print', headers, fetc
     confirm: (body: LabelConfirmation) => request<{ result: { count: number } }>('/confirm', body),
     listDraft: (draftId: string) => request<{ items: DraftItem[] }>(draftPath(draftId) + '/items'),
     allocateDraft: (draftId: string, body: LabelSelection) => request<{ items: LabelItem[] }>(draftPath(draftId) + '/allocate', body),
-    confirmDraft: (draftId: string, body: LabelConfirmation) =>
+    confirmDraft: (draftId: string, body: UnitLabelConfirmation) =>
       request<{ result: { count: number } }>(draftPath(draftId) + '/confirm', body),
   }
 }

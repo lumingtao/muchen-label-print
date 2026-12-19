@@ -29,7 +29,8 @@ function DraftWorkbench({ client }: { client: Client }) {
       return { items: items.flatMap(item => item.code && [item.code, item.model, item.part].some(value =>
         value.toLowerCase().includes(keyword)) ? [{ ...item, code: item.code }] : []) }
     },
-    confirm: (body: Parameters<Client['confirm']>[0]) => client.confirmDraft(draftId, body),
+    confirm: (body: Parameters<Client['confirm']>[0]) => body.kind === 'device'
+      ? Promise.reject(new Error('草稿区不支持登记整机标签。')) : client.confirmDraft(draftId, body),
   }), [client])
 
   useEffect(() => {
@@ -117,7 +118,13 @@ function Demo() {
 function Workbench() {
   const source = params.get('source')
   if (source === 'parts' || (!source && new URL('../', location.href).pathname === '/parts/')) {
-    return <PartsWorkbench scope={scope} />
+    const intakeId = params.get('intakeId') || undefined
+    const partsScope = { ...scope, intakeId, unitId: intakeId && scope.unitId === '__parts_whole_device__' ? undefined : scope.unitId }
+    if (params.has('intakeId') && (!intakeId || !/^RX-\d+$/.test(intakeId) || partsScope.unitId || scope.orderId || scope.q ||
+      ['intakeId', 'unitId'].some(key => params.getAll(key).length > 1))) {
+      return <main className="demo-section"><Alert type="error" showIcon title="整机打印需要一个有效来件号，不能和其他打印范围合用。" /></main>
+    }
+    return <PartsWorkbench scope={partsScope} />
   }
   if (source === 'platform') return <PlatformWorkbench scope={scope} />
   if (source) return <main className="demo-section"><Alert type="error" showIcon title="此工作台未配置该来源系统。" /></main>
