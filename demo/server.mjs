@@ -21,7 +21,9 @@ const localHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i
 const hash = value => createHash('sha256').update(value).digest()
 const matches = (value, token) => !!token && timingSafeEqual(hash(value), hash(token))
 const path = process.env.LABEL_DB || resolve('local', 'labels.sqlite')
-const store = openDemoStore(path)
+// Only the loopback, synthetic-data sample enables the experiment via this flag.
+const activityExperiment = demoMode && process.env.LABEL_ACTIVITY_EXPERIMENT === '1'
+const store = openDemoStore(path, { activity: activityExperiment })
 
 const api = createLabelApi({
   ...store,
@@ -58,7 +60,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === '/app-config.json') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-    res.end(JSON.stringify({ tokenRequired: !demoMode }))
+    res.end(JSON.stringify({ tokenRequired: !demoMode, activityExperiment }))
     return
   }
   const asset = /^\/assets\/([\w.-]+\.(js|css))$/.exec(url.pathname)

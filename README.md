@@ -106,3 +106,5 @@ npm run test:e2e
 API 测试覆盖状态、权限、码快照、事务、并发重试、重启后幂等和草稿码。浏览器测试启动隔离的独立服务并使用合成数据。
 
 源码以 [MIT](LICENSE) 发布。npm 清单保留 `private: true`，可用 `npm pack` 生成供内部接入的包。公开仓库提供源码和依赖锁文件。设备 SDK、构建产物及实机验收说明见 [许可证与发布说明](docs/release.md)。
+
+实验分支接入说明：[标签打印活动实验](docs/print-activity-experiment.md)。

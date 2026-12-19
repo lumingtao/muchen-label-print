@@ -5,10 +5,12 @@ import { readFile } from 'node:fs/promises'
 import { strFromU8, unzipSync } from 'fflate'
 
 const test = base.extend({
-  demo: async ({}, use) => {
+  activityExperiment: [false, { option: true }],
+  demo: async ({ activityExperiment }, use) => {
     const child = spawn(process.execPath, ['demo/server.mjs'], {
       env: { ...process.env, HOST: '127.0.0.1', PORT: '0', LABEL_DB: ':memory:',
-        LABEL_OPERATOR_TOKEN: '', LABEL_VIEWER_TOKEN: '', LABEL_PUBLIC_ORIGIN: '' },
+        LABEL_OPERATOR_TOKEN: '', LABEL_VIEWER_TOKEN: '', LABEL_PUBLIC_ORIGIN: '',
+        LABEL_ACTIVITY_EXPERIMENT: activityExperiment ? '1' : '0' },
     })
     try {
       const url = await new Promise((resolve, reject) => {
@@ -477,4 +479,29 @@ test('whole-device DP26 drawing receives explicit unregistered rows without touc
   expect(result.bars).toEqual({ width: 296, height: 57 })
   expect(result.rows.find(row => row.text === id).x).toBeCloseTo(result.inkX, 5)
   expect(sent).toBe(1)
+})
+
+test.describe('opt-in label activity', () => {
+  test.use({ activityExperiment: true })
+  test('a lost registration response and retry leave one timeline note after reload', async ({ page, demo }) => {
+    await captureSystemPrint(page)
+    let attempts = 0
+    await page.route('**/api/label-print/confirm', async route => {
+      if (++attempts === 1) {
+        expect((await route.fetch()).ok()).toBeTruthy()
+        await route.abort()
+      } else await route.continue()
+    })
+    await page.goto(demo + '/?unitId=sample-1')
+    const timeline = page.getByRole('region', { name: '打印活动' })
+    await expect(timeline.getByText('暂无打印登记。')).toBeVisible()
+    await row(page, first).getByRole('button', { name: /^打印 / }).click()
+    await expect(timeline.getByRole('listitem')).toHaveCount(1)
+    await expect(timeline.getByRole('listitem')).toContainText('标签已提交并登记 · 1 件')
+    await expect(timeline).not.toContainText(first)
+    expect(attempts).toBe(2)
+    await page.reload()
+    await expect(timeline.getByRole('listitem')).toHaveCount(1)
+    await expect(timeline).toContainText('不代表实际出纸')
+  })
 })

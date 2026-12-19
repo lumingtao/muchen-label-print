@@ -8,7 +8,7 @@ import test from 'node:test'
 import { API_PATH, createLabelApi } from '../server/api.mjs'
 import { openDemoStore } from '../demo/sqlite.mjs'
 
-async function start(store) {
+async function start(store, options) {
   const api = createLabelApi({
     ...store,
     authenticate(req) { return req.headers.authorization && { id: req.headers.authorization } },
@@ -16,7 +16,7 @@ async function start(store) {
       return principal.id === 'operator' ||
         (principal.id === 'print-only' && permission === 'labels:print')
     },
-  })
+  }, options)
   const server = createServer((req, res) => { void api(req, res) })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = 'http://127.0.0.1:' + server.address().port + API_PATH
@@ -110,4 +110,62 @@ test('draft allocation is authorized, atomic and stable, draft confirmation is s
   assert.deepEqual(await request(draft + '/confirm', confirmation), [200, { result: { count: 1 } }])
   assert.deepEqual(await request(draft + '/confirm', confirmation), [200, { result: { count: 1 } }])
   assert.deepEqual((await request(draft + '/items'))[1].items.map(item => item.prints), [0, 1])
+})
+
+test('optional print activity is persistent, principal-scoped and added once on confirmed registration', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'label-activity-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'labels.sqlite')
+  const first = await start(openDemoStore(file, { activity: true }))
+  try {
+    assert.equal((await first.request('/activity', undefined, null))[0], 401)
+    assert.equal((await first.request('/activity', undefined, 'viewer'))[0], 403)
+    assert.deepEqual(await first.request('/activity'), [200, { items: [] }])
+    assert.equal((await first.request('/confirm', { ...sample, codes: { 'sample-1': '999999' } }))[0], 409)
+    assert.deepEqual(await first.request('/activity'), [200, { items: [] }])
+    const accepted = [200, { result: { count: 1 } }]
+    assert.deepEqual(await Promise.all(Array.from({ length: 4 }, () => first.request('/confirm', sample))),
+      Array.from({ length: 4 }, () => accepted))
+    assert.deepEqual(await first.request('/activity', undefined, 'print-only'), [200, { items: [] }])
+    assert.deepEqual(await first.request('/confirm', sample, 'print-only'), accepted)
+    assert.equal((await first.request('/activity', undefined, 'print-only'))[1].items.length, 1)
+  } finally { await first.close() }
+
+  const reopened = await start(openDemoStore(file, { activity: true }))
+  try {
+    assert.equal((await reopened.request('/confirm', sample))[0], 200)
+    const [status, { items }] = await reopened.request('/activity')
+    assert.equal(status, 200)
+    assert.equal(items.length, 1)
+    assert.deepEqual(Object.keys(items[0]).sort(), ['count', 'occurredAt'])
+    assert.equal(items[0].count, 1)
+    assert.match(items[0].occurredAt, /Z$/)
+  } finally { await reopened.close() }
+
+  const disabled = await start(openDemoStore(file))
+  try { assert.equal((await disabled.request('/activity'))[0], 404) }
+  finally { await disabled.close() }
+})
+
+test('failure to append a host activity rolls back print registration and its receipt', async () => {
+  const store = openDemoStore(':memory:', { activity: true })
+  let fail = true
+  const fixture = await start({
+    ...store,
+    transact: work => store.transact(tx => work({
+      ...tx,
+      appendPrintActivity(...args) {
+        tx.appendPrintActivity(...args)
+        if (fail) throw new Error('synthetic storage failure')
+      },
+    })),
+  }, { onError() {} })
+  try {
+    assert.equal((await fixture.request('/confirm', sample))[0], 500)
+    assert.deepEqual(await fixture.request('/activity'), [200, { items: [] }])
+    assert.equal((await fixture.request('/jobs?unitId=sample-1'))[1].items[0].prints, 0)
+    fail = false
+    assert.equal((await fixture.request('/confirm', sample))[0], 200)
+    assert.equal((await fixture.request('/activity'))[1].items.length, 1)
+  } finally { await fixture.close() }
 })
