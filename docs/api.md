@@ -118,6 +118,6 @@ export async function handle(req, res) {
 
 整机是独立的 Parts 打印范围，不是已分配单件。工作台入口是同源 `?source=parts&intakeId=RX-1002`。嵌入宿主可同时传专用兼容占位 `unitId=__parts_whole_device__`，防止旧版工作台误查整个配件目录；新版只移除此保留占位，不允许与真实单件、订单或搜索叠加。有效范围挂载后，工作台给同源父窗口发送 `{ type: 'muchen-label-print:intake-ready', intakeId, labelVersion: 3 }`。宿主需要同时校验消息来源的 origin、窗口引用、版本号 3 和精确来件号；这条消息不是打印授权。
 
-- 列表：Parts `GET /api/label-print/jobs?intakeId=RX-1002` 在许可下返回单一 `{ kind: 'device', id, code, model, spec, conditionMark, imei, serial, idLocked, prints, status }`，其中 `id`、`code` 必须等于原来的 RX 号。回收档案的成色、型号、可选规格、完整 IMEI、ID 锁状态和原来件号用于标签，没有价格或顾客信息。没有登记的成色、IMEI 和 ID 锁状态分别传 null，三个键不可省略。仅登记普通序列号时，`imei` 为 null 并通过 `serial` 传原值，打印为「序列号」而非 IMEI；旧服务可以省略 `serial`。整机实体标签首行显示成色或「成色未登记」，不以锁状态代替。条码只编码 RX 号。整机纸张至少 40 × 30 mm；系统打印、DP26 蓝牙、iOS 分享图片使用同一布局，不提供会丢字段的微打 Excel。
+- 列表：Parts `GET /api/label-print/jobs?intakeId=RX-1002` 在许可下返回单一 `{ kind: 'device', id, code, model, spec, capacity, color, conditionMark, imei, serial, idLocked, prints, status }`，其中 `id`、`code` 必须等于原来的 RX 号。回收档案的成色、型号、可选规格、完整 IMEI、ID 锁状态和原来件号用于标签，没有价格或顾客信息。没有登记的成色、IMEI 和 ID 锁状态分别传 null，三个键不可省略。仅登记普通序列号时，`imei` 为 null 并通过 `serial` 传原值，打印为「序列号」而非 IMEI；旧服务可以省略 `serial`。整机实体标签顶部显示机型；Code 128 只编码完整 IMEI 或序列号，没有设备编号或其内容超出标签可读范围时省略一维码并提示；二维码只编码原始 RX 号，不含网址。容量、颜色使用两个独立字段，无值时标识未登记；成色和 ID 锁独立显示。整机纸张至少 40 × 40 mm；系统打印、DP26 蓝牙、iOS 分享图片使用同一布局，不提供会丢字段的微打 Excel。
 - 登记：Parts `POST /api/label-print/confirm` 接受 `{ kind: 'device', requestId, intakeId, code }`。登记失败重试仍保留原请求号与正文，不重复发送打印；实际纸张输出需在实体设备验证。
 - 此约定由 Parts 宿主实现，独立演示服务与统一管理平台入口不使用整机范围。旧配件的 `ids + codes` 接口及批量入口不变。

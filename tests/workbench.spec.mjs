@@ -1,7 +1,8 @@
 import { test as base, expect } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { BinaryBitmap, Code128Reader, HybridBinarizer, QRCodeReader, RGBLuminanceSource } from '@zxing/library'
 import { strFromU8, unzipSync } from 'fflate'
 
 const test = base.extend({
@@ -31,6 +32,13 @@ const test = base.extend({
     }
   },
 })
+
+function decode(graphic, qr = false) {
+  const { pixels, width, height } = graphic
+  const source = new RGBLuminanceSource(Uint8ClampedArray.from(pixels), width, height)
+  const reader = qr ? new QRCodeReader() : new Code128Reader()
+  return reader.decode(new BinaryBitmap(new HybridBinarizer(source))).getText()
+}
 
 const row = (page, code) => page.locator('.batch-label-row').filter({ hasText: code })
 const mark = (page, code) => row(page, code).getByRole('checkbox')
@@ -293,11 +301,10 @@ test('Parts iframe prints the exact whole device and retries a typed receipt wit
       const popup = open(...args); const print = popup.print
       popup.print = () => {
         print()
-        const range = popup.document.createRange()
-        range.selectNodeContents(popup.document.querySelector('.label-code'))
-        const ink = popup.document.querySelector('.label-barcode rect[fill="#000"]').getBoundingClientRect()
-        window.printDelta = range.getBoundingClientRect().left - ink.left
-        window.printCondition = popup.document.querySelector('.label-part').textContent
+        const label = popup.document.querySelector('.label-preview')
+        window.printLabelSize = [label.style.getPropertyValue('--label-width'), label.style.getPropertyValue('--label-height')]
+        window.printCondition = label.querySelector('.label-grade').textContent
+        window.printCodes = [label.querySelector('.label-barcode').getAttribute('aria-label'), label.querySelector('.label-qr').getAttribute('aria-label')]
       }
       return popup
     }
@@ -316,7 +323,7 @@ test('Parts iframe prints the exact whole device and retries a typed receipt wit
   await page.route('**/api/label-print/jobs?**', route => {
     jobs.push(Object.fromEntries(new URL(route.request().url()).searchParams))
     return route.fulfill({ json: { items: [{ kind: 'device', id, code: id, model: 'iPhone 15 Pro',
-      spec: '256 GB · 原色', conditionMark: '靓机', imei: '123456789012345', idLocked: false, prints: printed ? 1 : 0, status: '待拆解' }] } })
+      spec: '256 GB · 原色', capacity: '256 GB', color: '原色', conditionMark: '靓机', imei: '123456789012345', idLocked: false, prints: printed ? 1 : 0, status: '待拆解' }] } })
   })
   await page.route('**/api/label-print/confirm', route => {
     attempts.push(route.request().postDataJSON())
@@ -330,21 +337,28 @@ test('Parts iframe prints the exact whole device and retries a typed receipt wit
   await expect.poll(() => page.evaluate(() => window.ready)).toContainEqual({ type: 'muchen-label-print:intake-ready', intakeId: id, labelVersion: 3 })
   await expect(frame.getByRole('list', { name: '可打印整机' }).getByRole('listitem')).toHaveCount(1)
   await expect(frame.locator('.label-preview .label-code')).toHaveText(id)
-  await expect(frame.locator('.label-preview')).toContainText('256 GB · 原色')
-  await expect(frame.locator('.label-preview .label-part')).toHaveText('靓机')
+  await expect(frame.getByLabel('纸宽（mm）')).toHaveValue('40')
+  await expect(frame.getByLabel('纸高（mm）')).toHaveValue('40')
+  await expect(frame.locator('.label-preview .label-model')).toHaveText('iPhone 15 Pro')
+  await expect(frame.locator('.label-preview .label-capacity')).toHaveText('容量：256 GB')
+  await expect(frame.locator('.label-preview .label-color')).toHaveText('颜色：原色')
+  await expect(frame.locator('.label-preview .label-grade')).toHaveText('成色：靓机')
   await expect(frame.locator('.label-preview .label-imei')).toHaveText('IMEI 123456789012345')
-  await expect(frame.locator('.label-preview .label-id-lock')).toHaveText('ID锁关闭')
+  await expect(frame.locator('.label-preview .label-id-lock')).toHaveText('ID锁：关闭')
   await expect(frame.locator('.label-preview')).not.toContainText(/[¥￥]/)
   const offsets = () => frame.locator('.label-preview').evaluate(el => {
-    const row = el.querySelector('.label-code')
-    const range = document.createRange(); range.selectNodeContents(row)
-    const text = range.getBoundingClientRect()
-    const firstInk = el.querySelector('.label-barcode rect[fill="#000"]').getBoundingClientRect()
-    return { delta: text.left - firstInk.left, below: text.top >= firstInk.bottom }
+    const number = el.querySelector('.label-imei').getBoundingClientRect()
+    const barcode = el.querySelector('.label-barcode').getBoundingClientRect()
+    const qr = el.querySelector('.label-qr').getBoundingClientRect()
+    const model = el.querySelector('.label-model').getBoundingClientRect()
+    const details = el.querySelector('.label-grade').getBoundingClientRect()
+    const label = el.getBoundingClientRect()
+    return { numberBelowBarcode: number.top >= barcode.bottom, modelAboveBarcode: model.bottom <= barcode.top,
+      qrRightOfDetails: qr.left > details.right, qrInside: qr.right <= label.right && qr.bottom <= label.bottom }
   })
   for (const width of ['40', '54']) {
     await frame.getByLabel('纸宽（mm）').fill(width)
-    await expect.poll(offsets).toMatchObject({ delta: expect.closeTo(0, 0), below: true })
+    await expect.poll(offsets).toEqual({numberBelowBarcode:true,modelAboveBarcode:true,qrRightOfDetails:true,qrInside:true})
   }
   const printedInside = await frame.locator('.label-imei').evaluate(el => {
     const range = document.createRange(); range.selectNodeContents(el)
@@ -353,20 +367,21 @@ test('Parts iframe prints the exact whole device and retries a typed receipt wit
   })
   expect(printedInside).toBeTruthy()
   await frame.getByLabel('纸宽（mm）').fill('39')
-  await frame.getByLabel('纸高（mm）').fill('29')
-  await expect(frame.getByText(/整机标签纸至少为 40 × 30 mm/)).toBeVisible()
+  await frame.getByLabel('纸高（mm）').fill('30')
+  await expect(frame.getByText(/整机标签纸至少为 40 × 40 mm/)).toBeVisible()
   await expect(frame.getByRole('button', { name: '打印 整机 ' + id })).toBeDisabled()
   await expect(frame.getByRole('button', { name: '导出微打 Excel' })).toHaveCount(0)
   await frame.getByLabel('纸宽（mm）').fill('40')
-  await frame.getByLabel('纸高（mm）').fill('30')
+  await frame.getByLabel('纸高（mm）').fill('40')
   await expect(frame.locator('.label-barcode rect').nth(8)).toBeVisible()
   await frame.getByRole('button', { name: '打印 整机 ' + id }).click()
   await expect(frame.getByText('演示：登记暂不可用')).toBeVisible()
   await frame.getByRole('button', { name: '重试登记' }).click()
   await expect(frame.getByText('已提交打印', { exact: true })).toBeVisible()
   expect(popupCount).toBe(1)
-  expect(await page.frame({url:/source=parts/}).evaluate(() => window.printDelta)).toBeCloseTo(0, 0)
-  expect(await page.frame({url:/source=parts/}).evaluate(() => window.printCondition)).toBe('靓机')
+  expect(await page.frame({url:/source=parts/}).evaluate(() => window.printLabelSize)).toEqual(['40mm','40mm'])
+  expect(await page.frame({url:/source=parts/}).evaluate(() => window.printCondition)).toBe('成色：靓机')
+  expect(await page.frame({url:/source=parts/}).evaluate(() => window.printCodes)).toEqual(['设备编号 123456789012345 条形码','来件号 RX-1002 二维码'])
   expect(attempts).toHaveLength(3)
   expect(attempts[0]).toEqual({ kind: 'device', requestId: expect.any(String), intakeId: id, code: id })
   expect(attempts[1]).toEqual(attempts[0])
@@ -401,6 +416,7 @@ for (const [identifierName, wholeIdentifier, expectedIdentifier] of [
     Object.defineProperty(navigator, 'userAgent', { value: 'iPhone' })
     Object.defineProperty(navigator, 'bluetooth', { value: undefined })
     Object.defineProperty(navigator, 'canShare', { value: () => true })
+    localStorage.setItem('muchen-label-print.dp26.paper-whole-device', JSON.stringify({width:40,height:30}))
     window.drawnText = []; window.ink = []
     const rect = CanvasRenderingContext2D.prototype.fillRect
     CanvasRenderingContext2D.prototype.fillRect = function (x, ...params) {
@@ -413,12 +429,16 @@ for (const [identifierName, wholeIdentifier, expectedIdentifier] of [
     }
     Object.defineProperty(navigator, 'share', { value: async ({ files }) => {
       const file = files[0]; const bitmap = await createImageBitmap(file)
-      window.shared = { name: file.name, width: bitmap.width, height: bitmap.height, text: window.drawnText, delta: window.rxX - Math.min(...window.ink) }
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+      const ctx = canvas.getContext('2d'); ctx.drawImage(bitmap,0,0)
+      const crop = (x,y,width,height) => ({width,height,pixels:Array.from(ctx.getImageData(x,y,width,height).data.filter((_,i)=>i%4===0))})
+      window.shared = { name: file.name, width: bitmap.width, height: bitmap.height, text: window.drawnText,
+        barcode:crop(0,64,320,66),qr:crop(166,156,145,143), bytes:Array.from(new Uint8Array(await file.arrayBuffer())) }
     } })
   })
   await page.route('**/api/session', route => route.fulfill({ json: { user: { id: 17, username: 'label-test' } } }))
   await page.route('**/api/label-print/jobs?**', route => route.fulfill({ json: { items: [
-    { kind: 'device', id, code: id, model: 'iPhone 15 Pro', spec: '128 GB · 黑色', conditionMark: '小花',
+    { kind: 'device', id, code: id, model: 'iPhone 15 Pro', spec: '128 GB · 黑色', capacity: '128 GB', color: '黑色', conditionMark: '小花',
       ...wholeIdentifier, idLocked: true, prints: 0, status: '待拆解' },
   ] } }))
   let registrations = 0
@@ -427,17 +447,28 @@ for (const [identifierName, wholeIdentifier, expectedIdentifier] of [
   await expect(page.locator('.label-preview .label-imei')).toHaveText(expectedIdentifier)
   await page.getByRole('button', { name: '分享到微打' }).click()
   await expect.poll(() => page.evaluate(() => window.shared)).toMatchObject({
-    name: 'DP26-' + id + '.png', width: 320, height: 240, delta: 0,
-    text: expect.arrayContaining(['小花', expectedIdentifier, 'ID锁开启', id]),
+    name: 'DP26-' + id + '.png', width: 320, height: 320,
+    text: expect.arrayContaining(['容量：128 GB', '颜色：黑色', '成色：小花', expectedIdentifier, 'ID锁：开启', id]),
   })
+  const symbol = await page.evaluate(() => window.shared)
+  expect(decode(symbol.barcode)).toBe(wholeIdentifier.imei || wholeIdentifier.serial)
+  expect(decode(symbol.qr,true)).toBe(id)
+  if (identifierName === 'serial' && process.env.LABEL_EVIDENCE_PNG) {
+    await writeFile(process.env.LABEL_EVIDENCE_PNG, Buffer.from(symbol.bytes))
+  }
   expect(registrations).toBe(0)
 })
 
-test('whole-device DP26 drawing receives explicit unregistered rows without touching code', async ({ page, demo }) => {
+for (const [mode,serial,printable] of [
+  ['missing identifier',null,false],
+  ['registered serial','QATESTRA10',true],
+  ['too long','QAABCDEFGHJKLMNOPQRSTUVWXYZ12345678TEST',false],
+  ['unsupported Unicode','测试序列号QA',false],
+]) test('whole-device DP26 emits expected graphics: ' + mode, async ({ page, demo }) => {
   const id = 'RX-1002'
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'bluetooth', { value: { getDevices: async () => [] } })
-    window.dp26Rows = []
+    window.dp26Rows = []; window.dp26Graphics = []
   })
   await page.route('**/assets/index.esm-*.js', route => route.fulfill({ contentType: 'text/javascript', body: `
     let connected=false;
@@ -448,12 +479,12 @@ test('whole-device DP26 drawing receives explicit unregistered rows without touc
       async openPrinter(){connected=true;return {statusCode:0}}
       isPrinterOpened(){return connected}
       getPrinterWidthMM(){return 48}
-      startJob(){return true}
+      startJob(paper){window.dp26Paper=paper;return true}
       drawText(row){window.dp26Rows.push(row);return true}
-      drawImage({image,x}){
-        window.dp26Barcode={width:image.width,height:image.height}
-        const pixels=image.getContext('2d').getImageData(0,0,image.width,1).data;
-        for(let j=0;j<image.width;j++) if(pixels[4*j]<128) {window.dp26InkX=x+j/8;break}
+      drawImage({image}){
+        const {width,height}=image
+        const pixels=image.getContext('2d').getImageData(0,0,width,height).data.filter((_,i)=>i%4===0)
+        window.dp26Graphics.push({width,height,pixels:Array.from(pixels)})
         return true
       }
       async commitJob(){return {statusCode:0}}
@@ -465,7 +496,7 @@ test('whole-device DP26 drawing receives explicit unregistered rows without touc
   let sent = 0
   await page.route('**/api/label-print/jobs?**', route => route.fulfill({ json: { items: [
     { kind: 'device', id, code: id, model: 'iPhone 15 Pro', spec: '', conditionMark: null, imei: null,
-      idLocked: null, prints: sent, status: '待拆解' },
+      serial, idLocked: null, prints: sent, status: '待拆解' },
   ] } }))
   await page.route('**/api/label-print/confirm', route => {
     expect(route.request().postDataJSON()).toMatchObject({ kind: 'device', intakeId: id, code: id })
@@ -477,11 +508,17 @@ test('whole-device DP26 drawing receives explicit unregistered rows without touc
   await expect(page.getByRole('status')).toContainText('已连接 DP26 fixture')
   await page.getByRole('button', { name: '打印 整机 ' + id }).click()
   await expect(page.getByText('已提交打印', { exact: true })).toBeVisible()
-  const result = await page.evaluate(() => ({ rows: window.dp26Rows, bars: window.dp26Barcode, inkX: window.dp26InkX }))
-  expect(result.rows.map(row => row.text)).toEqual(expect.arrayContaining(['成色未登记', 'IMEI 未登记', 'ID锁未登记', id]))
-  expect(result.rows.every(row => row.y + row.height <= 30)).toBeTruthy()
-  expect(result.bars).toEqual({ width: 296, height: 57 })
-  expect(result.rows.find(row => row.text === id).x).toBeCloseTo(result.inkX, 5)
+  const result = await page.evaluate(() => ({rows:window.dp26Rows,graphics:window.dp26Graphics,paper:window.dp26Paper}))
+  expect(result.paper).toMatchObject({width:40,height:40})
+  expect(result.rows.map(row => row.text)).toEqual(expect.arrayContaining(['容量：未登记', '颜色：未登记', '成色：未登记', 'ID锁：未登记', serial ? '序列号 '+serial : '串号／序列号未登记', id]))
+  expect(result.rows.every(row => row.y + row.height <= 40)).toBeTruthy()
+  expect(result.graphics).toHaveLength(printable ? 2 : 1)
+  expect(decode(result.graphics.at(-1),true)).toBe(id)
+  if (printable) expect(decode(result.graphics[0])).toBe(serial)
+  else {
+    await expect(page.locator('.label-preview .label-barcode')).toHaveCount(0)
+    await expect(page.locator('.label-preview .label-barcode-note')).toHaveText(serial ? '设备编号无法生成条形码' : '未生成条形码')
+  }
   expect(sent).toBe(1)
 })
 
