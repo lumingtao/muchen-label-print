@@ -17,6 +17,7 @@ export type DeviceLabelItem = {
   spec: string
   conditionMark?: string | null
   imei?: string | null
+  serial?: string | null
   idLocked?: boolean | null
   prints: number
   status: string

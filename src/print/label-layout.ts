@@ -1,6 +1,6 @@
 import { barcodeBars, dotsPerMillimeter } from './label-barcode'
 
-export type LabelFields = { code: string; model: string; part: string; grade: string; price: string; wholeDevice?: { conditionMark?: string | null; imei?: string | null; idLocked?: boolean | null } }
+export type LabelFields = { code: string; model: string; part: string; grade: string; price: string; wholeDevice?: { conditionMark?: string | null; imei?: string | null; serial?: string | null; idLocked?: boolean | null } }
 export type LabelSize = { width: number; height: number }
 
 export function labelLayout({ width, height }: LabelSize, label: LabelFields) {
@@ -10,7 +10,11 @@ export function labelLayout({ width, height }: LabelSize, label: LabelFields) {
     const content = width - 2 * x
     const row = (key: string, text: string, y: number, height: number, size: number, lines = 1) =>
       ({ key, text, x, y, width: content, height, size, lines })
-    const { conditionMark, imei, idLocked } = label.wholeDevice
+    const { conditionMark, imei, serial, idLocked } = label.wholeDevice
+    const validImei = typeof imei === 'string' && /^\d{15}$/.test(imei)
+    const recordedSerial = typeof serial === 'string' && serial.trim()
+    const identifier = validImei ? 'IMEI ' + imei : recordedSerial ? '序列号 ' + recordedSerial : 'IMEI 未登记'
+    const identifierSize = !validImei && recordedSerial ? Math.min(2.35, content / (3.5 + recordedSerial.length * .65)) : 2.35
     const barcodeDots = Math.round(content * dotsPerMillimeter)
     const firstInk = barcodeBars(label.code, barcodeDots)[0].x
     const inkInset = firstInk * content / barcodeDots
@@ -20,7 +24,7 @@ export function labelLayout({ width, height }: LabelSize, label: LabelFields) {
         row('part', conditionMark?.trim() || '成色未登记', .7, 2.8, 2.45),
         row('model', label.model, 3.7, 6, 2.5, 2),
         ...(label.grade ? [row('grade', label.grade, 9.85, 2.6, 2.2)] : []),
-        row('imei', typeof imei === 'string' && /^\d{15}$/.test(imei) ? 'IMEI ' + imei : 'IMEI 未登记', 12.6, 2.75, 2.35),
+        row('imei', identifier, 12.6, 2.75, identifierSize),
         row('id-lock', idLocked === true ? 'ID锁开启' : idLocked === false ? 'ID锁关闭' : 'ID锁未登记', 15.5, 2.75, 2.4),
         { ...codeRow, x: x + inkInset, width: content - inkInset },
       ],

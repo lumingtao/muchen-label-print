@@ -392,7 +392,10 @@ test('Parts whole-device scope refuses mixed targets and an unexpected stock-uni
   expect(jobs).toBe(1)
 })
 
-test('whole-device PNG share retains all IMEI digits and the registered lock state', async ({ page, demo }) => {
+for (const [identifierName, wholeIdentifier, expectedIdentifier] of [
+  ['IMEI', {imei:'123456789012345',serial:null}, 'IMEI 123456789012345'],
+  ['serial', {imei:null,serial:'QATESTRA10'}, '序列号 QATESTRA10'],
+]) test('whole-device PNG share retains the registered ' + identifierName + ' and lock state', async ({ page, demo }) => {
   const id = 'RX-1002'
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'userAgent', { value: 'iPhone' })
@@ -416,15 +419,16 @@ test('whole-device PNG share retains all IMEI digits and the registered lock sta
   await page.route('**/api/session', route => route.fulfill({ json: { user: { id: 17, username: 'label-test' } } }))
   await page.route('**/api/label-print/jobs?**', route => route.fulfill({ json: { items: [
     { kind: 'device', id, code: id, model: 'iPhone 15 Pro', spec: '128 GB · 黑色', conditionMark: '小花',
-      imei: '123456789012345', idLocked: true, prints: 0, status: '待拆解' },
+      ...wholeIdentifier, idLocked: true, prints: 0, status: '待拆解' },
   ] } }))
   let registrations = 0
   await page.route('**/api/label-print/confirm', route => { registrations++; return route.abort() })
   await page.goto(demo + '/?source=parts&intakeId=' + id)
+  await expect(page.locator('.label-preview .label-imei')).toHaveText(expectedIdentifier)
   await page.getByRole('button', { name: '分享到微打' }).click()
   await expect.poll(() => page.evaluate(() => window.shared)).toMatchObject({
     name: 'DP26-' + id + '.png', width: 320, height: 240, delta: 0,
-    text: expect.arrayContaining(['小花', 'IMEI 123456789012345', 'ID锁开启', id]),
+    text: expect.arrayContaining(['小花', expectedIdentifier, 'ID锁开启', id]),
   })
   expect(registrations).toBe(0)
 })
