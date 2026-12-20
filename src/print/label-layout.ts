@@ -5,45 +5,51 @@ export type LabelSize = { width: number; height: number }
 type LabelRow = { key: string; text: string; x: number; y: number; width: number; height: number; size: number; lines: number }
 type LabelLayout = {
   rows: LabelRow[]
-  barcode?: { value: string; x: number; y: number; width: number; height: number }
+  barcode?: { value: string; x: number; y: number; width: number; height: number; inkAnchor?: number }
   qr?: { value: string; x: number; y: number; size: number }
 }
 
 export function labelLayout({ width, height }: LabelSize, label: LabelFields): LabelLayout {
   if (label.wholeDevice) {
     if (width < 40 || height < 40) throw new Error('整机标签纸至少为 40 × 40 mm。')
-    const x = Math.max(1.5, (width - 46) / 2)
-    const content = width - 2 * x
-    const qrSize = 17.5
-    const qrX = x + content - qrSize
-    const valueWidth = content - qrSize - 1
-    const row = (key: string, text: string, y: number, height: number, size: number, lines = 1, rowWidth = content, left = x) =>
-      ({ key, text, x: left, y, width: rowWidth, height, size, lines })
+    // Lay out the square sticker from the physical sample. Large text is aligned
+    // to one left edge; the QR's white quiet zone never crosses the details.
+    const shift = (width - 40) / 2
+    const top = (height - 40) / 2
+    const x = shift + 4.9
+    const content = 32.6
+    const qrSize = 21.75
+    const qrX = shift + 18
+    const valueWidth = qrX - x - .25
+    const row = (key: string, text: string, y: number, rowHeight: number, size: number, lines = 1, rowWidth = content) =>
+      ({ key, text, x, y: top + y, width: rowWidth, height: rowHeight, size, lines })
     const { capacity, color, conditionMark, imei, serial, idLocked } = label.wholeDevice
     const validImei = typeof imei === 'string' && /^\d{15}$/.test(imei)
     const identifier = validImei ? imei : serial?.trim()
-    const barcode = identifier ? { value: identifier, x: Math.max(.5, x - 1), y: 8, width: content + 2, height: 8.25 } : undefined
+    const barcode = identifier ? { value: identifier, x: shift + .5, y: top + 9.45, width: 39, height: 5.25, inkAnchor: 4.4 } : undefined
     const canEncode = barcode && (() => {
       try { return /^[\x20-\x7e]+$/.test(barcode.value) && barcodeBars(barcode.value, Math.round(barcode.width * dotsPerMillimeter)).length > 0 }
       catch { return false }
     })()
-    const identifierText = identifier ? (validImei ? 'IMEI ' : '序列号 ') + identifier : '串号／序列号未登记'
-    const field = (name: string, value?: string | null) => name + '：' + (value?.trim() || '未登记')
+    const fit = (text: string, maxWidth: number, cap: number) => {
+      const units = Array.from(text).reduce((sum,ch)=>sum + (/^[ -~]$/.test(ch) ? .58 : 1),0)
+      return Math.min(cap, maxWidth / Math.max(1,units))
+    }
+    const detail = (key:string,value:string,y:number) => row(key,value,y,4.8,fit(value,valueWidth,3.55),1,valueWidth)
     return {
       rows: [
-        row('model', label.model, 1, 6.5, 2.85, 2),
-        ...(canEncode ? [row('imei', identifierText, 16.75, 3, 2.4)] : [
-          row('imei', identifierText, 8.8, 6.3, 2.2, 2),
-          row('barcode-note', identifier ? '设备编号无法生成条形码' : '未生成条形码', 16.75, 3, 2.1),
+        row('model', label.model, 4.05, 5.15, fit(label.model,content,3.9)),
+        ...(canEncode && identifier ? [row('imei', identifier, 14.8, 4.5, fit(identifier,content,3.65))] : [
+          row('imei', identifier || '串号／序列号未登记', 9.45, 5.3, identifier ? fit(identifier,content,3.55) : 2.75),
+          row('barcode-note', identifier ? '设备编号无法生成条形码' : '未生成条形码', 15.0, 3.7, 2.1),
         ]),
-        row('capacity', field('容量', capacity), 21.35, 3.35, 2.1, 1, valueWidth),
-        row('color', field('颜色', color), 25.55, 3.35, 2.1, 1, valueWidth),
-        row('grade', field('成色', conditionMark), 29.75, 3.35, 2.1, 1, valueWidth),
-        row('id-lock', field('ID锁', idLocked === true ? '开启' : idLocked === false ? '关闭' : null), 33.95, 3.35, 2.1, 1, valueWidth),
-        row('code', label.code, 37.1, 2.25, 1.6, 1, qrSize, qrX),
+        detail('capacity',capacity?.trim() || '容量未登记',19.3),
+        detail('color',color?.trim() || '颜色未登记',23.85),
+        detail('grade',conditionMark?.trim() || '成色未登记',28.65),
+        detail('id-lock',idLocked === true ? 'ID:开启' : idLocked === false ? 'ID:关闭' : 'ID:未登记',33.45),
       ],
       barcode: canEncode ? barcode : undefined,
-      qr: { value: label.code, x: qrX, y: 19.6, size: qrSize },
+      qr: { value: label.code, x: qrX, y: top + 18, size: qrSize },
     }
   }
   const compact = height < 28

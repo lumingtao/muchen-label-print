@@ -63,7 +63,7 @@ export function UnitLabel({ paper, code, model, part, grade, price, wholeDevice 
       preserveAspectRatio="none" shapeRendering="crispEdges"
       style={{ left: `${barcode.x}mm`, top: `${barcode.y}mm`, width: `${barcode.width}mm`, height: `${barcode.height}mm` }}>
       <rect width={barcodeWidth} height={barcodeHeight} fill="#fff" />
-      {barcodeBars(barcode.value, barcodeWidth).map(bar =>
+      {barcodeBars(barcode.value, barcodeWidth, barcode.inkAnchor === undefined ? undefined : Math.round(barcode.inkAnchor * dotsPerMillimeter)).map(bar =>
         <rect key={bar.x} x={bar.x} width={bar.width} height={barcodeHeight} fill="#000" />)}
     </svg>}
     {qr && matrix && <svg xmlns="http://www.w3.org/2000/svg" className="label-qr" role="img" aria-label={`来件号 ${qr.value} 二维码`}

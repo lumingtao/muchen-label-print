@@ -212,7 +212,7 @@ function drawLabel(api: LPAPI, paper: LabelSize, label: LabelFields) {
   }
   if (layout.barcode) {
     const barcode=layout.barcode
-    drawGraphic(barcode, (context,width,height)=>drawBarcodeBars(context, barcode.value, 0, 0, width, height))
+    drawGraphic(barcode, (context,width,height)=>drawBarcodeBars(context, barcode.value, 0, 0, width, height, barcode.inkAnchor === undefined ? undefined : Math.round(barcode.inkAnchor * dots)))
   }
   if (layout.qr) {
     const qr=layout.qr

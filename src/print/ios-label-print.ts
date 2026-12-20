@@ -42,8 +42,8 @@ export function shareIosLabel(paper: LabelSize, label: LabelFields) {
   }
 
   if (layout.barcode) {
-    const {value, x, y, width, height} = layout.barcode
-    drawBarcodeBars(context, value, Math.round(x * dots), Math.round(y * dots), Math.round(width * dots), Math.round(height * dots))
+    const {value, x, y, width, height, inkAnchor} = layout.barcode
+    drawBarcodeBars(context, value, Math.round(x * dots), Math.round(y * dots), Math.round(width * dots), Math.round(height * dots), inkAnchor === undefined ? undefined : Math.round(inkAnchor * dots))
   }
   if (layout.qr) {
     const {value, x, y, size} = layout.qr
