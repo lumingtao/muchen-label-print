@@ -15,8 +15,11 @@ export type DeviceLabelItem = {
   code: string
   model: string
   spec: string
+  capacity?: string | null
+  color?: string | null
   conditionMark?: string | null
   imei?: string | null
+  serial?: string | null
   idLocked?: boolean | null
   prints: number
   status: string

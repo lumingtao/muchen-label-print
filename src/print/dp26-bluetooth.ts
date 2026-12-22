@@ -1,3 +1,4 @@
+import { drawOrderQr } from './label-qr'
 import { useEffect, useSyncExternalStore } from 'react'
 import type { LPAPI } from 'lpapi-ble'
 import { dotsPerMillimeter as dots, drawBarcodeBars } from './label-barcode'
@@ -197,17 +198,26 @@ function drawLabel(api: LPAPI, paper: LabelSize, label: LabelFields) {
       autoReturn: row.lines > 1 ? 2 : 0,
     })) throw new Error('未能绘制标签文字。')
   }
-  const barcode = layout.barcode
-  const image = document.createElement('canvas')
-  image.width = Math.round(barcode.width * dots)
-  image.height = Math.round(barcode.height * dots)
-  const context = image.getContext('2d')
-  if (!context) throw new Error('无法生成条形码图片。')
-  context.fillStyle = '#fff'
-  context.fillRect(0, 0, image.width, image.height)
-  drawBarcodeBars(context, label.code, 0, 0, image.width, image.height)
-  if (!api.drawImage({ image, x: Math.round(barcode.x * dots) / dots, y: Math.round(barcode.y * dots) / dots,
-    width: image.width / dots, height: image.height / dots })) throw new Error('未能绘制物料条形码。')
+  function drawGraphic(box: {x:number;y:number;width:number;height:number}, draw: (context:CanvasRenderingContext2D,width:number,height:number)=>void) {
+    const image = document.createElement('canvas')
+    image.width = Math.round(box.width * dots)
+    image.height = Math.round(box.height * dots)
+    const context = image.getContext('2d')
+    if (!context) throw new Error('无法生成标签码图片。')
+    context.fillStyle = '#fff'
+    context.fillRect(0, 0, image.width, image.height)
+    draw(context, image.width, image.height)
+    if (!api.drawImage({image, x:Math.round(box.x*dots)/dots, y:Math.round(box.y*dots)/dots,
+      width:image.width/dots, height:image.height/dots})) throw new Error('未能绘制标签码。')
+  }
+  if (layout.barcode) {
+    const barcode=layout.barcode
+    drawGraphic(barcode, (context,width,height)=>drawBarcodeBars(context, barcode.value, 0, 0, width, height, barcode.inkAnchor === undefined ? undefined : Math.round(barcode.inkAnchor * dots), barcode.format))
+  }
+  if (layout.qr) {
+    const qr=layout.qr
+    drawGraphic({...qr,width:qr.size,height:qr.size}, (context,size)=>drawOrderQr(context, qr.value, 0, 0, size))
+  }
 }
 
 export async function printDp26(paper: LabelSize, labels: LabelFields[], copies = 1): Promise<BluetoothPrintResult> {

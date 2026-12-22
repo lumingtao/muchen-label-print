@@ -1,5 +1,6 @@
 import { dotsPerMillimeter as dots, drawBarcodeBars } from './label-barcode'
 import { labelLayout, type LabelFields, type LabelSize } from './label-layout'
+import { drawOrderQr } from './label-qr'
 
 export function isAppleMobile() {
   return /iPhone|iPad|iPod/i.test(navigator.userAgent)
@@ -40,9 +41,14 @@ export function shareIosLabel(paper: LabelSize, label: LabelFields) {
       row.width * dots, row.height * dots / row.lines, row.lines)
   }
 
-  const { x, y, width, height } = layout.barcode
-  drawBarcodeBars(context, label.code, Math.round(x * dots), Math.round(y * dots),
-    Math.round(width * dots), Math.round(height * dots))
+  if (layout.barcode) {
+    const {value, x, y, width, height, inkAnchor, format} = layout.barcode
+    drawBarcodeBars(context, value, Math.round(x * dots), Math.round(y * dots), Math.round(width * dots), Math.round(height * dots), inkAnchor === undefined ? undefined : Math.round(inkAnchor * dots), format)
+  }
+  if (layout.qr) {
+    const {value, x, y, size} = layout.qr
+    drawOrderQr(context, value, Math.round(x * dots), Math.round(y * dots), Math.round(size * dots))
+  }
 
   // Keep the share call in the tap handler so Safari retains user activation.
   const png = atob(canvas.toDataURL('image/png').split(',')[1])

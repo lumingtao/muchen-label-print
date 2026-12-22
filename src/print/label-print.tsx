@@ -9,6 +9,7 @@ import { BluefyLink } from './bluefy-link'
 import { bluetoothAvailable, connectDp26, disconnectDp26, prepareDp26, printDp26, useDp26Connection, useDp26Session } from './dp26-bluetooth'
 import { labelLayout, type LabelFields } from './label-layout'
 import printCss from './label-print.css?inline'
+import { orderQr } from './label-qr'
 
 export type { LabelFields } from './label-layout'
 type PrintMethod = 'system' | 'bluetooth' | 'ios'
@@ -19,9 +20,10 @@ export function labelPrintAction(method: PrintMethod, { batch, reprint }: { batc
 
 type Paper = { width: number | null; height: number | null }
 const defaultPaper = { width: 40, height: 30 }
+const defaultDevicePaper = { width: 40, height: 40 }
 const paperKey = 'muchen-label-print.dp26.paper'
 const paperRange = { width: { min: 30, max: 54 }, height: { min: 20, max: 100 } }
-const devicePaperRange = { width: { min: 40, max: 54 }, height: { min: 30, max: 100 } }
+const devicePaperRange = { width: { min: 40, max: 54 }, height: { min: 40, max: 100 } }
 const maxCopies = 9
 
 function validDimension(value: number | null, range: { min: number; max: number }) {
@@ -32,20 +34,22 @@ function validPaper(paper: Paper, range = paperRange): paper is { width: number;
   return validDimension(paper.width, range.width) && validDimension(paper.height, range.height)
 }
 
-function savedPaper(key: string, range: typeof paperRange): Paper {
+function savedPaper(key: string, range: typeof paperRange, fallback: Paper): Paper {
   try {
     const paper = JSON.parse(localStorage.getItem(key) ?? 'null')
     if (paper && validPaper(paper, range)) return paper
   } catch { /* Storage may be disabled in this browser. */ }
-  return defaultPaper
+  return fallback
 }
 
 export function UnitLabel({ paper, code, model, part, grade, price, wholeDevice }: LabelFields & { paper: Paper }) {
-  const { width, height } = validPaper(paper, wholeDevice ? devicePaperRange : paperRange) ? paper : defaultPaper
+  const { width, height } = validPaper(paper, wholeDevice ? devicePaperRange : paperRange) ? paper : wholeDevice ? defaultDevicePaper : defaultPaper
   const layout = labelLayout({ width, height }, { code, model, part, grade, price, wholeDevice })
   const barcode = layout.barcode
-  const barcodeWidth = Math.round(barcode.width * dotsPerMillimeter)
-  const barcodeHeight = Math.round(barcode.height * dotsPerMillimeter)
+  const barcodeWidth = Math.round((barcode?.width ?? 0) * dotsPerMillimeter)
+  const barcodeHeight = Math.round((barcode?.height ?? 0) * dotsPerMillimeter)
+  const qr = layout.qr
+  const matrix = qr && orderQr(qr.value)
   return <div className="label-preview" style={{ '--label-width': `${width}mm`, '--label-height': `${height}mm` } as CSSProperties}>
     {layout.rows.map(row => <div key={row.key} title={row.text}
       className={`label-text label-${row.key}${row.key === 'code' ? ' data-code' : ''}`}
@@ -54,14 +58,20 @@ export function UnitLabel({ paper, code, model, part, grade, price, wholeDevice 
         left: `${row.x}mm`, top: `${row.y}mm`, width: `${row.width}mm`, height: `${row.height}mm`,
         fontSize: `${row.size}mm`, lineHeight: `${row.height / row.lines}mm`, '--label-lines': row.lines,
       } as CSSProperties}>{row.text}</div>)}
-    <svg xmlns="http://www.w3.org/2000/svg" className="label-barcode" role="img" aria-label={`${wholeDevice ? "来件号" : "物料码"} ${code} 条形码`}
+    {barcode && <svg xmlns="http://www.w3.org/2000/svg" className="label-barcode" role="img" aria-label={`${wholeDevice ? "设备编号" : "物料码"} ${barcode.value} 条形码`}
       width={barcodeWidth} height={barcodeHeight} viewBox={`0 0 ${barcodeWidth} ${barcodeHeight}`}
       preserveAspectRatio="none" shapeRendering="crispEdges"
       style={{ left: `${barcode.x}mm`, top: `${barcode.y}mm`, width: `${barcode.width}mm`, height: `${barcode.height}mm` }}>
       <rect width={barcodeWidth} height={barcodeHeight} fill="#fff" />
-      {barcodeBars(code, barcodeWidth).map(bar =>
+      {barcodeBars(barcode.value, barcodeWidth, barcode.inkAnchor === undefined ? undefined : Math.round(barcode.inkAnchor * dotsPerMillimeter), barcode.format).map(bar =>
         <rect key={bar.x} x={bar.x} width={bar.width} height={barcodeHeight} fill="#000" />)}
-    </svg>
+    </svg>}
+    {qr && matrix && <svg xmlns="http://www.w3.org/2000/svg" className="label-qr" role="img" aria-label={`来件号 ${qr.value} 二维码`}
+      viewBox={`0 0 ${matrix.count} ${matrix.count}`} shapeRendering="crispEdges"
+      style={{position:'absolute', left:`${qr.x}mm`, top:`${qr.y}mm`, width:`${qr.size}mm`, height:`${qr.size}mm`}}>
+      <rect width={matrix.count} height={matrix.count} fill="#fff" />
+      <path d={matrix.dark.map(({x,y})=>`M${x} ${y}h1v1h-1z`).join('')} fill="#000" />
+    </svg>}
   </div>
 }
 
@@ -128,7 +138,7 @@ export function useLabelPrint(active = true, wholeDevice = false) {
   const { message } = App.useApp()
   const range = wholeDevice ? devicePaperRange : paperRange
   const sizeKey = wholeDevice ? paperKey + '-whole-device' : paperKey
-  const [paper, setPaper] = useState(() => savedPaper(sizeKey, range))
+  const [paper, setPaper] = useState(() => savedPaper(sizeKey, range, wholeDevice ? defaultDevicePaper : defaultPaper))
   const [copies, changeCopies] = useState<number | null>(1)
   const bluetooth = useDp26Connection()
   const canUseBluetooth = bluetoothAvailable()
@@ -304,7 +314,7 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
               onChange={event => job.changeCopies(Number.isNaN(event.target.valueAsNumber) ? null : event.target.valueAsNumber)} />
           </label>
         </div>
-        <p id={paperHintId} className="muted">{!job.hasValidPaper ? (job.wholeDevice ? '整机标签纸至少为 40 × 30 mm；请输入 40–54 mm 的纸宽和 30–100 mm 的纸高。预览使用 40 × 30 mm。' : '请输入 30–54 mm 的纸宽和 20–100 mm 的纸高。')
+        <p id={paperHintId} className="muted">{!job.hasValidPaper ? (job.wholeDevice ? '整机标签纸至少为 40 × 40 mm；请输入 40–54 mm 的纸宽和 40–100 mm 的纸高。预览使用 40 × 40 mm。' : '请输入 30–54 mm 的纸宽和 20–100 mm 的纸高。')
           : !job.hasValidCopies ? `每件份数为 1–${maxCopies} 的整数。`
           : !job.bluetoothPaperFits && job.method === 'bluetooth' ? '纸宽超出当前 DP26 的打印宽度。'
           : job.method === 'ios' ? '在微打中选择与此处相同的纸张尺寸和份数。'
