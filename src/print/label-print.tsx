@@ -24,7 +24,7 @@ const defaultDevicePaper = { width: 40, height: 40 }
 const paperKey = 'muchen-label-print.dp26.paper'
 const paperRange = { width: { min: 30, max: 54 }, height: { min: 20, max: 100 } }
 const devicePaperRange = { width: { min: 40, max: 54 }, height: { min: 40, max: 100 } }
-const maxCopies = 9
+export const maxCopies = 9
 
 function validDimension(value: number | null, range: { min: number; max: number }) {
   return value !== null && Number.isFinite(value) && value >= range.min && value <= range.max
@@ -75,7 +75,7 @@ export function UnitLabel({ paper, code, model, part, grade, price, wholeDevice 
   </div>
 }
 
-function FittedLabelPreview(props: LabelFields & { paper: Paper }) {
+export function FittedLabelPreview(props: LabelFields & { paper: Paper }) {
   const frame = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
@@ -241,9 +241,10 @@ type LabelPrintPanelProps = {
   previewPrompt?: string
   previewLabel?: LabelFields
   previewRef?: Ref<HTMLElement>
+  controlsOnly?: boolean
 }
 
-export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyUrl, bluefyHint, mobileHeaders, previewPrompt, previewLabel, previewRef }: LabelPrintPanelProps) {
+export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyUrl, bluefyHint, mobileHeaders, previewPrompt, previewLabel, previewRef, controlsOnly }: LabelPrintPanelProps) {
   const { token } = theme.useToken()
   const paperHintId = useId()
   const [previewCode, setPreviewCode] = useState('')
@@ -251,11 +252,11 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
   const count = labels.length
   const locked = job.printing || disabled
 
-  return <div className="label-workbench" style={{
+  return <div className={controlsOnly ? "label-workbench label-workbench-settings" : "label-workbench"} style={{
     '--layout': token.colorBgLayout, '--line': token.colorBorderSecondary, '--ink': token.colorText,
     '--muted': token.colorTextSecondary, '--label-surface': token.colorBgContainer,
   } as CSSProperties}>
-    <section ref={previewRef} className="label-workbench-card label-workbench-preview">
+    {!controlsOnly && <section ref={previewRef} className="label-workbench-card label-workbench-preview">
       <div className="label-workbench-heading"><h3>标签预览</h3>
         {count > 0 && <span className="muted">{count} 件{job.hasValidCopies && job.copies !== null && ` · ${count * job.copies} 张`}</span>}
       </div>
@@ -264,7 +265,7 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
       </div>
       {!previewLabel && count > 1 && <Select aria-label="选择预览标签" value={preview?.code} onChange={setPreviewCode}
         options={labels.map(label => ({ value: label.code, label: `${label.part} · ${label.code}` }))} />}
-    </section>
+    </section>}
     <div className="label-workbench-controls">
       <section className="label-workbench-card">
         <h3>打印机连接</h3>

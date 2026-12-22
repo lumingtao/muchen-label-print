@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
-import { Alert, Button, Checkbox, Empty, Input, Space, Spin, Tag, theme } from 'antd'
-import { LabelPrintPanel, labelPrintAction, useLabelPrint, type LabelFields } from '../print/label-print'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Alert, Button, Modal, Spin } from 'antd'
+import { FittedLabelPreview, LabelPrintPanel, labelPrintAction, maxCopies, useLabelPrint, type LabelFields } from '../print/label-print'
 import { LabelHttpError, newRequestId, type LabelConfirmation, type LabelJobItem, type LabelPage, type LabelPrintApi, type LabelScope } from './client'
+
+import { ItemThumb, usePreviewSwipe, WorkbenchIcon } from './label-workbench-icon'
+import './label-workbench-light.css'
 
 type Props = {
   api: LabelPrintApi
@@ -36,7 +39,6 @@ const formatDemoPrice = (price: number) => `¥${price.toFixed(2)}`
 
 export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = '标签打印', refreshKey, pendingStorageKey,
   formatPrice = formatDemoPrice, onSearchChange, paginated = false }: Props) {
-  const { token } = theme.useToken()
   const job = useLabelPrint(true, !!scope.intakeId)
   const [loaded, setLoaded] = useState<LabelJobItem[]>()
   const items = loaded ?? []
@@ -192,30 +194,99 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
     }
   }
 
-  return <section className="label-feature" style={{ maxWidth: 960, margin: '0 auto', padding: 16,
-    '--batch-border': token.colorBorderSecondary, '--batch-muted': token.colorTextSecondary,
-    '--row-preview-border': token.colorPrimaryBorder, '--row-preview-background': token.colorPrimaryBg,
-  } as CSSProperties}>
-    <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-      <h1 style={{ margin: '0 0 12px' }}>{title}</h1>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-        <Button disabled={locked} onClick={() => setRevision(value => value + 1)}>刷新标签</Button>
-        {onClose && <Button disabled={locked} onClick={onClose}>返回系统</Button>}
-      </div>
+  const scopeIndex = intakeId ? 2 : unitId ? 1 : orderId ? 3 : 0
+  const [keyword, setKeyword] = useState(scope.q ?? '')
+  const [searchOpen, setSearchOpen] = useState(!!scope.q)
+  const [settings, setSettings] = useState(false)
+  const [zoom, setZoom] = useState(false)
+  const [intent, setIntent] = useState<{ signature: string; items: LabelJobItem[]; rowId?: string }>()
+  const previewBoard = useRef<HTMLElement>(null)
+  const searchPending = !intakeId && keyword.trim() !== (q ?? '')
+  const listLocked = locked || searchPending
+  const blocked = printLocked || searchPending
+  const search = useCallback((value: string) => {
+    const next = value.trim()
+    if (next === (q ?? '')) return
+    if (paginated && page !== 1) {
+      setSelected(null)
+      setPage(1)
+    }
+    setPreviewId(undefined)
+    setLoading(true)
+    setQuery(next)
+    onSearchChange?.(next)
+  }, [q, paginated, page, onSearchChange])
+  useEffect(() => {
+    if (!searchPending || working) return
+    const timer = window.setTimeout(() => search(keyword), 240)
+    return () => window.clearTimeout(timer)
+  }, [keyword, search, searchPending, working])
+
+  const visiblePreview = !listLocked ? preview : undefined
+  const previewIndex = visiblePreview ? items.indexOf(visiblePreview) : -1
+  function stepPreview(offset: number) {
+    if (listLocked || items.length < 2) return
+    showPreview(items[(previewIndex + offset + items.length) % items.length])
+  }
+  const swipe = usePreviewSwipe(stepPreview)
+  const paperLabel = job.hasValidPaper ? [job.paper.width, job.paper.height].join(' × ') + ' mm' : '检查纸型'
+  const printCaption = job.method === 'ios' ? '分享到微打' :
+    job.hasValidPaper && job.hasValidCopies ? '打印 ' + (chosen.length * (job.copies ?? 0)) + ' 张' : '检查打印设置'
+  const describe = (item: LabelJobItem) => item.kind === 'device' ? item.model : item.part + ' · ' + item.model
+  const detail = (item: LabelJobItem) => item.kind === 'device' ? [item.spec, item.conditionMark].filter(Boolean).join(' · ')
+    : [item.grade, formatPrice(item.price)].filter(Boolean).join(' · ')
+  const signature = (targets: LabelJobItem[]) => JSON.stringify([
+    orderId, unitId, intakeId, q, page, job.method, job.paper.width, job.paper.height, job.copies, targets.map(item => [item.id, fields(item)]),
+  ])
+  const confirmTargets = intent?.rowId ? items.filter(item => item.id === intent.rowId) : chosen
+  const canConfirm = !!intent && !blocked && intent.signature === signature(confirmTargets) && job.canPrint(confirmTargets.length)
+  const outputAction = (targets: LabelJobItem[]) => labelPrintAction(job.method,
+    { batch: targets.length > 1, reprint: targets.length > 0 && targets.every(item => item.prints > 0) })
+  const summaryCount = intent?.items.length ?? 0
+  function requestOutput(item?: LabelJobItem) {
+    const targets = item ? [item] : chosen
+    if (blocked || !job.canPrint(targets.length)) return
+    if (item) showPreview(item)
+    setIntent({ signature:signature(targets), items:[...targets], rowId:item?.id })
+  }
+  function confirmOutput() {
+    if (!canConfirm) return
+    const row = intent?.rowId ? confirmTargets[0] : undefined
+    setIntent(undefined)
+    void startPrint(row)
+  }
+  function selectItem(item: LabelJobItem) {
+    showPreview(item)
+    if (window.matchMedia('(max-width: 759px)').matches) {
+      const box = previewBoard.current
+      if (box && box.getBoundingClientRect().top > window.innerHeight - 148) {
+        box.scrollIntoView({block:'center', behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'})
+      }
+    }
+  }
+  const pager = () => items.length > 1 ? <div className="xPager" role="group" aria-label="预览标签切换">
+    <button className="ll-icon" type="button" aria-label="上一张" disabled={listLocked} onClick={() => stepPreview(-1)}><WorkbenchIcon name="prev" size={17} /></button>
+    <span aria-live="polite">{previewIndex + 1} / {items.length}</span>
+    <button className="ll-icon" type="button" aria-label="下一张" disabled={listLocked} onClick={() => stepPreview(1)}><WorkbenchIcon name="next" size={17} /></button>
+  </div> : null
+
+  return <section className="label-feature xDesk">
+    <header className="xTop"><h1>{title}</h1>
+      <button className="xSettings" type="button" disabled={working} onClick={() => setSettings(true)} aria-label="打印设置">
+        <WorkbenchIcon name="settings" />设置
+      </button>
+      {onClose && <button type="button" disabled={working} onClick={onClose}>返回系统</button>}
     </header>
-    {intakeId ? <p className="muted">来件号：<code>{intakeId}</code></p> : <Input.Search key={scope.q} aria-label="搜索物料码、机型或配件" placeholder="搜索物料码、机型或配件" allowClear
-      defaultValue={scope.q} disabled={locked} onSearch={value => {
-        const keyword = value.trim()
-        if (paginated && (keyword !== (q ?? '') || page !== 1)) changePage(1)
-        setQuery(keyword)
-        onSearchChange?.(keyword)
-      }}
-      style={{ maxWidth: 420, marginBottom: 12 }} />}
-    {listError && <Alert type="error" showIcon title={listError} style={{ marginBottom: 12 }} />}
-    {pending && <Alert type={saveError ? 'error' : 'info'} showIcon
-      title={`有 ${confirmationIds(pending.body).length} 件已提交打印，等待登记`}
+    <div className="xTabs" aria-label="打印入口，当前范围由原系统决定" role="group">
+      {['全部配件', '单件', '整机', '当前单据'].map((label, i) =>
+        <span key={label} aria-current={i === scopeIndex ? 'true' : undefined}>{label}</span>)}
+    </div>
+    {listError && <Alert className="ll-notice" type="error" showIcon title={listError}
+      action={<Button onClick={() => setRevision(value => value + 1)}>刷新标签</Button>} />}
+    {pending && <Alert className="ll-notice" type={saveError ? 'error' : 'info'} showIcon
+      title={'有 ' + confirmationIds(pending.body).length + ' 件已提交打印，等待登记'}
       description={saveError || '重试登记会使用原请求，不会再次发送标签。'}
-      action={<div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+      action={<div style={{display:'flex',flexWrap:'wrap',gap:8}}>
         <Button loading={saving} onClick={() => void retryConfirmation()}>重试登记</Button>
         {canClearPending && <Button disabled={saving} onClick={() => {
           rememberPending(null)
@@ -223,52 +294,116 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
           setCanClearPending(false)
         }}>结束登记重试</Button>}
       </div>} />}
-    {!pending && saveError && <Alert type="error" showIcon title={saveError} />}
-    {loading ? <Spin tip="正在读取标签"><div style={{ minHeight: 120 }} /></Spin> : <>
-      <LabelPrintPanel job={job} labels={labels} disabled={saving || !!pending} bluefyUrl={bluefyUrl}
-        mobileHeaders={intakeId ? ['来件号', '机型及规格', '规格', '售价（不打印）'] : ['物料码', '机型及配件', '成色', '售价']}
-        previewPrompt={intakeId ? '当前来件没有可用的整机标签' : undefined}
-        previewLabel={preview && fields(preview)} />
-      <section className="batch-label-range" aria-label="打印范围">
-        <h2 style={{ fontSize: 18 }}>打印范围 · 已选 {checked.length}/{pageInfo?.total ?? items.length} 件</h2>
-        {pageInfo && <p role="status">共 {pageInfo.total} 件 · 第 {pageInfo.page} / {pages} 页</p>}
-        {items.length ? <>
-          <Checkbox disabled={locked} checked={checked.length === items.length}
-            indeterminate={checked.length > 0 && checked.length < items.length}
-            onChange={event => setSelected(event.target.checked ? items.map(item => item.id) : [])}>
-            {pages > 1 ? '全选本页' : '全选'}
-          </Checkbox>
-          <ul className="batch-label-rows" aria-label={intakeId ? "可打印整机" : "可打印单件"}>
-            {items.map(item => <li className="batch-label-row" key={item.id}>
-                <Checkbox aria-label={`选择 ${itemPart(item)} ${item.code}`} checked={checked.includes(item.id)}
-                  disabled={locked}
-                  onChange={event => setSelected(event.target.checked ? [...checked, item.id] : checked.filter(id => id !== item.id))} />
-                <button type="button" className="batch-label-row-text label-row-preview"
-                  aria-label={`预览 ${itemPart(item)} ${item.code}`} aria-pressed={preview?.id === item.id}
-                  disabled={locked} onClick={() => showPreview(item)}>
-                  <strong>{itemPart(item)} · {item.model}</strong><code>{item.code}</code>
-                </button>
-                <div className="label-row-actions">
-                  <Tag>{pendingIds.has(item.id) ? '待登记' : item.prints > 0 ? '已提交打印' : '未提交打印'}</Tag>
-                  <Button aria-label={`${item.prints ? '补打' : '打印'} ${itemPart(item)} ${item.code}`}
-                    disabled={printLocked || !job.canPrint(1)} onClick={() => void startPrint(item)}>
-                    {item.prints ? '补打' : '打印'}
-                  </Button>
+    {!pending && saveError && <Alert className="ll-notice" type="error" showIcon title={saveError} />}
+    <div className="xGrid">
+      <section className="xLeft" aria-label="打印范围">
+        {!intakeId && (scopeIndex === 0 || searchOpen) &&
+          <form className="xFind" role="search" onSubmit={event => { event.preventDefault(); search(keyword) }}>
+            <WorkbenchIcon name="search" size={19} />
+            <input type="search" aria-label="搜索物料码、机型或配件" placeholder="搜机型、配件或单件码" autoComplete="off"
+              value={keyword} disabled={working} onChange={event => setKeyword(event.currentTarget.value)} />
+            {keyword && <button type="button" aria-label="清空搜索" onClick={() => {setKeyword(''); search('')}} disabled={working}>
+              <WorkbenchIcon name="close" size={17} />
+            </button>}
+          </form>}
+        <div className="xLine">
+          <h2>{intakeId ? '整机标签 · ' + intakeId : unitId ? '当前配件' : orderId ? '当前单据 · ' + orderId : (pageInfo?.total ?? items.length) + ' 件配件'}</h2>
+          {!intakeId && scopeIndex !== 0 && !searchOpen && <button type="button" aria-label="搜索当前范围" onClick={() => setSearchOpen(true)}>
+            <WorkbenchIcon name="search" size={17} />
+          </button>}
+          {items.length > 1 && !searchPending && <button type="button" disabled={listLocked}
+            onClick={() => setSelected(checked.length === items.length ? [] : items.map(item => item.id))}>
+            {checked.length === items.length ? '取消全选' : pages > 1 ? '全选本页' : '全选'}
+          </button>}
+        </div>
+        {loading || searchPending ? <div className="xEmpty" role="status"><Spin size="small" /> 正在读取标签</div>
+          : items.length ? <ul className="xList" aria-label={intakeId ? '可打印整机' : '可打印单件'}>
+            {items.map(item => <li className="xRow" key={item.id}>
+              <label className="ll-check">
+                <input type="checkbox" aria-label={'选择 ' + itemPart(item) + ' ' + item.code}
+                  checked={checked.includes(item.id)} disabled={listLocked}
+                  onChange={event => setSelected(event.currentTarget.checked ? [...checked,item.id] : checked.filter(id => id !== item.id))} />
+                <i aria-hidden="true"><WorkbenchIcon name="check" size={16} /></i>
+              </label>
+              <button type="button" className="xItem" aria-label={'预览 ' + itemPart(item) + ' ' + item.code}
+                aria-pressed={visiblePreview?.id === item.id} disabled={listLocked} onClick={() => selectItem(item)}>
+                <ItemThumb part={itemPart(item)} device={item.kind === 'device'} />
+                <div className="xText"><strong>{describe(item)}</strong><code>{item.code}</code><span>{detail(item)}</span>
+                  {pendingIds.has(item.id) ? <span className="ll-pending">待登记</span>
+                    : item.prints > 0 ? <em>已提交打印</em> : null}
                 </div>
-              </li>)}
+              </button>
+              <button type="button" className="xPrintOne" aria-label={(item.prints ? '补打 ' : '打印 ') + itemPart(item) + ' ' + item.code}
+                disabled={blocked || !job.canPrint(1)} onClick={() => requestOutput(item)}>
+                {item.prints ? '补打' : <WorkbenchIcon name="print" />}
+              </button>
+            </li>)}
           </ul>
-        </> : <Empty description="当前范围没有可打印的标签" />}
+            : <div className="xEmpty">{keyword ? '没有找到相关配件' : '当前范围没有可打印的标签'}
+              {keyword && <button type="button" onClick={() => {setKeyword('');search('')}}>清空搜索</button>}
+            </div>}
+        {pageInfo && pages > 1 && <div className="ll-pages" role="group" aria-label="标签分页">
+          <button type="button" disabled={blocked || pageInfo.page <= 1} onClick={() => changePage(pageInfo.page - 1)}>上一页</button>
+          <span role="status">第 {pageInfo.page} / {pages} 页</span>
+          <button type="button" disabled={blocked || pageInfo.page >= pages} onClick={() => changePage(pageInfo.page + 1)}>下一页</button>
+        </div>}
       </section>
-      {pageInfo && pages > 1 && <Space role="group" aria-label="标签分页">
-        <Button disabled={printLocked || pageInfo.page <= 1} onClick={() => changePage(pageInfo.page - 1)}>上一页</Button>
-        <Button disabled={printLocked || pageInfo.page >= pages} onClick={() => changePage(pageInfo.page + 1)}>下一页</Button>
-      </Space>}
-      <div className="batch-label-footer" style={{ marginTop: 16 }}>
-        <Button type="primary" loading={working} disabled={printLocked || !job.canPrint(labels.length)}
-          onClick={() => void startPrint()}>
-          {labelPrintAction(job.method, { batch: chosen.length > 1, reprint: chosen.every(item => item.prints > 0) })}
-        </Button>
+      {visiblePreview && <section className="xRight" ref={previewBoard} aria-label="标签预览">
+        <div className="xLine"><h2>标签预览</h2>
+          <button className="xPaper" type="button" aria-label="设置纸张尺寸" disabled={working} onClick={() => setSettings(true)}>
+            {paperLabel}<WorkbenchIcon name="next" size={14} />
+          </button>
+        </div>
+        <div className="xBoard">
+          <button className="xStage" type="button" aria-label="放大预览" onPointerDown={swipe.start} onPointerUp={swipe.end} onPointerCancel={swipe.cancel}
+            onClick={() => {if (swipe.clicked()) setZoom(true)}}>
+            <FittedLabelPreview {...fields(visiblePreview)} paper={job.paper} /><i><WorkbenchIcon name="zoom" size={16} /></i>
+          </button>
+          <div className="xCaption"><strong>{describe(visiblePreview)}</strong>{pager()}</div>
+        </div>
+      </section>}
+    </div>
+    <footer className="xFooter">
+      <div className="xBar">
+        <div className="xCopies"><span>每件份数</span><div className="xSteps">
+          <button type="button" aria-label="减少份数" disabled={working || !job.hasValidCopies || (job.copies ?? 0) <= 1}
+            onClick={() => job.changeCopies((job.copies ?? 1)-1)}><WorkbenchIcon name="minus" size={17} /></button>
+          <button type="button" aria-label="编辑份数" disabled={working} onClick={() => setSettings(true)}>{job.copies ?? '—'}</button>
+          <button type="button" aria-label="增加份数" disabled={working || !job.hasValidCopies || (job.copies ?? 0) >= maxCopies}
+            onClick={() => job.changeCopies((job.copies ?? 1)+1)}><WorkbenchIcon name="plus" size={17} /></button>
+        </div></div>
+        <button className="xMain" type="button" disabled={blocked || !job.canPrint(chosen.length)} onClick={() => requestOutput()}>
+          <WorkbenchIcon name="print" /><strong>{printCaption}</strong><span>已选 {chosen.length} 件</span>
+        </button>
       </div>
-    </>}
+    </footer>
+    <Modal title="打印设置" rootClassName="ll-overlay" open={settings} onCancel={() => setSettings(false)} footer={null}
+      destroyOnHidden width={500}>
+      <LabelPrintPanel controlsOnly job={job} labels={labels} disabled={saving || !!pending} bluefyUrl={bluefyUrl} />
+      <Button disabled={locked} onClick={() => {setSettings(false);setRevision(value => value+1)}}>刷新标签</Button>
+    </Modal>
+    <Modal title="标签放大预览" rootClassName="ll-overlay" open={zoom} onCancel={() => setZoom(false)} footer={null}
+      destroyOnHidden width={500}>
+      {visiblePreview && <>
+        <div className="xStage large" onPointerDown={swipe.start} onPointerUp={swipe.end} onPointerCancel={swipe.cancel}>
+          <FittedLabelPreview {...fields(visiblePreview)} paper={job.paper} />
+        </div>
+        <div className="xCaption"><span>{paperLabel}</span>{pager()}</div>
+      </>}
+    </Modal>
+    <Modal title={job.method === 'ios' ? '确认分享到微打' : '确认打印'} rootClassName="ll-overlay" open={!!intent}
+      width={460} destroyOnHidden okText={intent ? outputAction(intent.items) : '确认打印'} cancelText="取消"
+      okButtonProps={{disabled:!canConfirm}} onOk={confirmOutput} onCancel={() => setIntent(undefined)}>
+      {intent && <>
+        <div className="ll-summary"><strong>{summaryCount} 件{job.method !== 'ios' && '，共 ' + summaryCount*(job.copies ?? 0) + ' 张'}</strong>
+          <span>{paperLabel}{job.method !== 'ios' && ' · 每件 ' + job.copies + ' 张'}</span>
+        </div>
+        {intent.items.map(item => <div className="ll-proof" key={item.id}>
+          <strong>{describe(item)}</strong><span>{item.code}</span>
+        </div>)}
+        {!canConfirm && <p className="ll-output-note" role="alert">打印范围或设置已变化。请取消后重新选择。</p>}
+        {job.method === 'ios' && <p className="ll-output-note">发送当前标签图片，请在微打中选择打印份数。</p>}
+      </>}
+    </Modal>
   </section>
 }

@@ -48,11 +48,30 @@ function expectThermalMinimum({pixels,width,height}) {
   expect(Math.min(...spans.map(span => span.length))).toBeGreaterThanOrEqual(2)
 }
 
-const row = (page, code) => page.locator('.batch-label-row').filter({ hasText: code })
+const row = (page, code) => page.locator('.xRow').filter({ hasText: code })
 const mark = (page, code) => row(page, code).getByRole('checkbox')
 const first = '000001000001'
 const second = '000001000002'
 const third = '000001000003'
+const batchButton = surface => surface.locator('.xMain')
+const settingsDialog = surface => surface.getByRole('dialog', { name:'打印设置' })
+async function openSettings(surface) {
+  await surface.getByRole('button', { name:'打印设置', exact:true }).click()
+  await expect(settingsDialog(surface)).toBeVisible()
+}
+async function closeSettings(surface) {
+  await settingsDialog(surface).getByRole('button', { name:/close|关闭/i }).click()
+  await expect(settingsDialog(surface)).not.toBeVisible()
+}
+async function approveOutput(surface) {
+  const confirm = surface.getByRole('dialog', {name:/^确认(?:打印|分享到微打)$/})
+  await expect(confirm).toBeVisible()
+  await confirm.getByRole('button',{name:/^(系统|蓝牙|分享到微打)/}).click()
+}
+async function emptySelection(surface) {
+  await surface.getByRole('button', {name:'取消全选',exact:true}).click()
+}
+
 
 async function captureSystemPrint(page) {
   await page.addInitScript(() => {
@@ -89,15 +108,18 @@ test('system print renders batch pages and automatically records once despite a 
     element.scrollTop = element.scrollHeight
     return element.scrollTop
   })).toBeGreaterThan(0)
-  await page.getByRole('checkbox', { name: '全选', exact: true }).uncheck()
-  const rangeHeading = page.getByRole('heading', { name: /^打印范围/ })
-  await expect(rangeHeading).toHaveText('打印范围 · 已选 0/24 件')
+  await emptySelection(page)
+  await expect(batchButton(page)).toContainText('已选 0 件')
   await mark(page, first).check()
   await mark(page, second).check()
-  await expect(rangeHeading).toHaveText('打印范围 · 已选 2/24 件')
+  await expect(batchButton(page)).toContainText('已选 2 件')
+  await openSettings(page)
   await page.getByLabel('纸宽（mm）').fill('42')
   await page.getByLabel('每件份数').fill('2')
-  await page.getByRole('button', { name: '系统批量打印' }).click()
+  await closeSettings(page)
+  await batchButton(page).click()
+  await expect(page.getByRole('dialog',{name:'确认打印'})).toContainText('2 件，共 4 张')
+  await approveOutput(page)
   expect(await page.evaluate(() => window.printOutput)).toEqual({
     css: expect.stringContaining('size: 42mm 30mm'),
     codes: [first, first, second, second],
@@ -109,6 +131,7 @@ test('system print renders batch pages and automatically records once despite a 
   expect(attempts[0]).toEqual(attempts[1])
 
   await row(page, first).getByRole('button', { name: '补打 显示组件 ' + first }).click()
+  await approveOutput(page)
   await expect.poll(async () => {
     const response = await request.get(demo + '/api/label-print/jobs?unitId=sample-1')
     return (await response.json()).items[0]
@@ -128,6 +151,7 @@ test('a sustained confirmation failure can be retried without resending to the p
   await page.goto(demo + '/?unitId=sample-1')
   const print = page.getByRole('button', { name: '打印 显示组件 ' + first })
   await print.click()
+  await approveOutput(page)
   await expect(page.getByText('登记服务暂不可用')).toBeVisible()
   await expect(row(page, first)).toContainText('待登记')
   await expect(print).toBeDisabled()
@@ -139,7 +163,7 @@ test('a sustained confirmation failure can be retried without resending to the p
   expect(paperWindows).toBe(1)
 })
 
-test('preview fits its frame and matches the desktop settings height', async ({ page, demo }) => {
+test('preview fits the lightweight frame at narrow and desktop sizes', async ({ page, demo }) => {
   await page.setViewportSize({ width: 1200, height: 800 })
   await page.goto(demo)
   const preview = page.locator('.label-preview-fit .label-preview')
@@ -153,23 +177,25 @@ test('preview fits its frame and matches the desktop settings height', async ({ 
     }, width / height)).toBe(true)
   }
   await expectFit(40, 30)
-  const previewCard = page.locator('.label-workbench-preview')
-  const controls = page.locator('.label-workbench-controls')
-  const left = await previewCard.boundingBox()
-  const right = await controls.boundingBox()
-  expect(left.y).toBeCloseTo(right.y)
-  expect(left.height).toBeCloseTo(right.height)
+  expect(await page.locator('.xRight').boundingBox().then(box=>box.x))
+    .toBeGreaterThan(await page.locator('.xLeft').boundingBox().then(box=>box.x))
+  await page.getByRole('button',{name:'设置纸张尺寸'}).click()
+  await expect(settingsDialog(page)).toBeVisible()
   await page.getByLabel('纸宽（mm）').fill('54')
   await page.getByLabel('纸高（mm）').fill('20')
+  await closeSettings(page)
   await expectFit(54, 20)
   await page.setViewportSize({ width: 360, height: 760 })
   await expectFit(54, 20)
-  const upper = await previewCard.boundingBox()
-  const lower = await controls.boundingBox()
-  expect(lower.y).toBeGreaterThan(upper.y + upper.height)
+  expect(await page.locator('.xRight').boundingBox().then(box=>box.y))
+    .toBeGreaterThan(await page.locator('.xLeft').boundingBox().then(box=>box.y))
+  await openSettings(page)
   await page.getByLabel('纸宽（mm）').fill('30')
   await page.getByLabel('纸高（mm）').fill('100')
+  await closeSettings(page)
   await expectFit(30, 100)
+  await page.getByRole('button',{name:'放大预览'}).click()
+  await expect(page.getByRole('dialog',{name:'标签放大预览'}).locator('.label-barcode')).toBeVisible()
 })
 
 test('row preview and direct print keep the batch selection independent', async ({ page, demo }) => {
@@ -185,15 +211,19 @@ test('row preview and direct print keep the batch selection independent', async 
   await expect(mark(page, second)).not.toBeChecked()
   await expect(mark(page, first)).toBeChecked()
   await expect(mark(page, third)).toBeChecked()
+  await openSettings(page)
   await page.getByLabel('每件份数').fill('2')
+  await closeSettings(page)
   await row(page, second).getByRole('button', { name: '打印 电源组件 ' + second }).click()
+  await expect(page.getByRole('dialog',{name:'确认打印'})).toContainText('1 件，共 2 张')
+  await approveOutput(page)
   expect(await page.evaluate(() => window.printOutput.codes)).toEqual([second, second])
   await expect(row(page, second)).toContainText('已提交打印')
   await expect(mark(page, second)).not.toBeChecked()
   await expect(mark(page, first)).toBeChecked()
   await expect(mark(page, third)).toBeChecked()
   await expect(row(page, second).getByRole('button', { name: '补打 电源组件 ' + second })).toBeEnabled()
-  await expect(page.getByRole('button', { name: '系统批量打印' })).toBeEnabled()
+  await expect(batchButton(page)).toBeEnabled()
 })
 
 test('mobile viewport exports textual codes and automatically records draft printing', async ({ page, demo, request }) => {
@@ -202,16 +232,19 @@ test('mobile viewport exports textual codes and automatically records draft prin
   await page.goto(demo + '/?draftId=DRAFT-01')
   await page.getByRole('checkbox', { name: '显示组件', exact: true }).check()
   await page.getByRole('button', { name: '分配单件码' }).click()
-  await expect(page.locator('.batch-label-row')).toHaveCount(1)
-  const code = await page.locator('.batch-label-row code').textContent()
+  await expect(page.locator('.xRow')).toHaveCount(1)
+  const code = await page.locator('.xRow code').textContent()
+  await openSettings(page)
   const downloadReady = page.waitForEvent('download')
   await page.getByRole('button', { name: '导出微打 Excel' }).click()
   const download = await downloadReady
   const files = unzipSync(new Uint8Array(await readFile(await download.path())))
   expect(strFromU8(files['xl/sharedStrings.xml'])).toContain(code)
   expect(strFromU8(files['xl/worksheets/sheet1.xml'])).toContain('<c r="A2" t="s">')
-  await expect(row(page, code)).toContainText('未提交打印')
-  await page.getByRole('button', { name: '系统打印', exact: true }).click()
+  await closeSettings(page)
+  await expect(row(page, code).getByText('已提交打印',{exact:true})).toHaveCount(0)
+  await batchButton(page).click()
+  await approveOutput(page)
   await expect(row(page, code)).toContainText('已提交打印')
   const draft = await request.get(demo + '/api/label-print/drafts/DRAFT-01/items')
   expect((await draft.json()).items.find(item => item.code === code).prints).toBe(1)
@@ -258,23 +291,29 @@ test('Bluetooth interruption records accepted items and leaves the remaining ite
     `,
   }))
   await page.goto(demo)
-  await page.getByRole('checkbox', { name: '全选', exact: true }).uncheck()
+  await emptySelection(page)
   await mark(page, first).check()
   await mark(page, second).check()
   await mark(page, third).check()
+  await openSettings(page)
   await page.getByRole('button', { name: '连接 DP26' }).click()
-  await expect(page.getByRole('status')).toContainText('已连接 DP26 test')
-  await page.getByRole('button', { name: '蓝牙批量打印' }).click()
+  await expect(settingsDialog(page).getByRole('status')).toContainText('已连接 DP26 test')
+  await closeSettings(page)
+  await batchButton(page).click()
+  await approveOutput(page)
   await expect(page.getByText(/蓝牙打印中断，已发送 1 件/)).toBeVisible()
   await expect(row(page, first)).toContainText('已提交打印')
-  await expect(row(page, second)).toContainText('未提交打印')
-  await expect(row(page, third)).toContainText('未提交打印')
+  await expect(row(page, second).getByText('已提交打印',{exact:true})).toHaveCount(0)
+  await expect(row(page, third).getByText('已提交打印',{exact:true})).toHaveCount(0)
   await expect(mark(page, second)).toBeChecked()
   await expect(mark(page, third)).toBeChecked()
-  await page.getByRole('button', { name: '蓝牙批量打印' }).click()
+  await batchButton(page).click()
+  await approveOutput(page)
   await expect(page.getByText('已提交打印')).toHaveCount(3)
   await page.reload()
-  await expect(page.getByRole('status')).toContainText('已连接 DP26 test')
+  await openSettings(page)
+  await expect(settingsDialog(page).getByRole('status')).toContainText('已连接 DP26 test')
+  await closeSettings(page)
 })
 
 test('iOS branch keeps the Bluefy link and prepares a single PNG share without registering a print', async ({ page, demo }) => {
@@ -288,12 +327,16 @@ test('iOS branch keeps the Bluefy link and prepares a single PNG share without r
     } })
   })
   await page.goto(demo + '/?unitId=sample-1')
+  await openSettings(page)
   await expect(page.getByRole('link', { name: '用 Bluefy 打印' })).toHaveAttribute('href', /^bluefy:\/\/open/)
-  await page.getByRole('button', { name: '分享到微打' }).click()
-  expect(await page.evaluate(() => window.sharedFile)).toMatchObject({ name: 'DP26-' + first + '.png', type: 'image/png', size: expect.any(Number) })
-  await expect(page.getByRole('button', { name: '分享到微打' })).toBeEnabled()
+  await closeSettings(page)
+  await batchButton(page).click()
+  await approveOutput(page)
+  await expect.poll(() => page.evaluate(() => window.sharedFile)).toMatchObject({ name: 'DP26-' + first + '.png', type: 'image/png', size: expect.any(Number) })
+  await expect(page.getByRole('dialog', { name:'确认分享到微打' })).not.toBeVisible()
+  await expect(batchButton(page)).toBeEnabled()
   await expect(page.getByRole('button', { name: '确认已出标' })).toHaveCount(0)
-  await expect(row(page, first)).toContainText('未提交打印')
+  await expect(row(page, first).getByText('已提交打印',{exact:true})).toHaveCount(0)
 })
 
 test('Parts iframe prints the exact whole device and retries a typed receipt without a second print', async ({ page, demo }) => {
@@ -345,6 +388,7 @@ test('Parts iframe prints the exact whole device and retries a typed receipt wit
   await expect.poll(() => page.evaluate(() => window.ready)).toContainEqual({ type: 'muchen-label-print:intake-ready', intakeId: id, labelVersion: 3 })
   await expect(frame.getByRole('list', { name: '可打印整机' }).getByRole('listitem')).toHaveCount(1)
   await expect(frame.locator('.label-preview .label-qr')).toHaveAttribute('aria-label','来件号 '+id+' 二维码')
+  await openSettings(frame)
   await expect(frame.getByLabel('纸宽（mm）')).toHaveValue('40')
   await expect(frame.getByLabel('纸高（mm）')).toHaveValue('40')
   await expect(frame.locator('.label-preview .label-model')).toHaveText('iPhone 15 Pro')
@@ -378,12 +422,14 @@ test('Parts iframe prints the exact whole device and retries a typed receipt wit
   await frame.getByLabel('纸宽（mm）').fill('39')
   await frame.getByLabel('纸高（mm）').fill('30')
   await expect(frame.getByText(/整机标签纸至少为 40 × 40 mm/)).toBeVisible()
-  await expect(frame.getByRole('button', { name: '打印 整机 ' + id })).toBeDisabled()
+  await expect(frame.locator('.xPrintOne')).toBeDisabled()
   await expect(frame.getByRole('button', { name: '导出微打 Excel' })).toHaveCount(0)
   await frame.getByLabel('纸宽（mm）').fill('40')
   await frame.getByLabel('纸高（mm）').fill('40')
+  await closeSettings(frame)
   await expect(frame.locator('.label-barcode rect').nth(8)).toBeVisible()
   await frame.getByRole('button', { name: '打印 整机 ' + id }).click()
+  await approveOutput(frame)
   await expect(frame.getByText('演示：登记暂不可用')).toBeVisible()
   await frame.getByRole('button', { name: '重试登记' }).click()
   await expect(frame.getByText('已提交打印', { exact: true })).toBeVisible()
@@ -455,7 +501,8 @@ for (const [identifierName, wholeIdentifier, expectedIdentifier] of [
   await page.route('**/api/label-print/confirm', route => { registrations++; return route.abort() })
   await page.goto(demo + '/?source=parts&intakeId=' + id)
   await expect(page.locator('.label-preview .label-imei')).toHaveText(expectedIdentifier)
-  await page.getByRole('button', { name: '分享到微打' }).click()
+  await batchButton(page).click()
+  await approveOutput(page)
   await expect.poll(() => page.evaluate(() => window.shared)).toMatchObject({
     name: 'DP26-' + id + '.png', width: 320, height: 320,
     text: expect.arrayContaining(['128 GB', '黑色', '小花', expectedIdentifier, 'ID:开启']),
@@ -516,9 +563,12 @@ for (const [mode,serial,printable] of [
     return route.fulfill({ json: { result: { count: 1 } } })
   })
   await page.goto(demo + '/?source=parts&intakeId=' + id)
+  await openSettings(page)
   await page.getByRole('button', { name: '连接 DP26' }).click()
-  await expect(page.getByRole('status')).toContainText('已连接 DP26 fixture')
+  await expect(settingsDialog(page).getByRole('status')).toContainText('已连接 DP26 fixture')
+  await closeSettings(page)
   await page.getByRole('button', { name: '打印 整机 ' + id }).click()
+  await approveOutput(page)
   await expect(page.getByText('已提交打印', { exact: true })).toBeVisible()
   const result = await page.evaluate(() => ({rows:window.dp26Rows,graphics:window.dp26Graphics,paper:window.dp26Paper}))
   expect(result.paper).toMatchObject({width:40,height:40})
@@ -557,6 +607,7 @@ test.describe('opt-in label activity', () => {
     const timeline = page.getByRole('region', { name: '打印活动' })
     await expect(timeline.getByText('暂无打印登记。')).toBeVisible()
     await row(page, first).getByRole('button', { name: /^打印 / }).click()
+    await approveOutput(page)
     await expect(timeline.getByRole('listitem')).toHaveCount(1)
     await expect(timeline.getByRole('listitem')).toContainText('标签已提交并登记 · 1 件')
     await expect(timeline).not.toContainText(first)
@@ -565,4 +616,47 @@ test.describe('opt-in label activity', () => {
     await expect(timeline.getByRole('listitem')).toHaveCount(1)
     await expect(timeline).toContainText('不代表实际出纸')
   })
+})
+
+test('unified host keeps authenticated pagination, search and output selection within actual scope', async ({ page, demo }) => {
+  await captureSystemPrint(page)
+  const jobs = [], receipts = []
+  const front = [
+    {id:'u1',code:first,model:'测试机型',part:'屏幕',grade:'A',price:0,prints:0,status:'在库'},
+    {id:'u2',code:second,model:'测试机型',part:'后置摄像头',grade:'B',price:20,prints:0,status:'在库'},
+  ]
+  const next = [{id:'u3',code:third,model:'测试机型',part:'中框',grade:'A',price:15,prints:0,status:'在库'}]
+  await page.addInitScript(()=>{
+    localStorage.setItem('ump_user', JSON.stringify({id:73}))
+    localStorage.setItem('ump_access_token','mock-local-test-access')
+  })
+  await page.route('**/api/v1/auth/me',route=>{
+    expect(route.request().headers().authorization).toBe('Bearer mock-local-test-access')
+    return route.fulfill({json:{data:{id:73}}})
+  })
+  await page.route('**/api/label-print/jobs?**',route=>{
+    const q = new URL(route.request().url()).searchParams
+    jobs.push(Object.fromEntries(q))
+    expect(route.request().headers().authorization).toBe('Bearer mock-local-test-access')
+    expect(route.request().headers()['x-ump-print-actor']).toBe('73')
+    const pageNo = Number(q.get('page') ?? 1)
+    const items = q.has('q') ? [...front,...next].filter(i=>i.code===q.get('q')) : pageNo===2 ? next : front
+    return route.fulfill({json:{items,page:pageNo,pageSize:2,total:q.has('q') ? items.length : 3}})
+  })
+  await page.route('**/api/label-print/confirm',route=>{
+    receipts.push(route.request().postDataJSON()); return route.abort()
+  })
+  await page.goto(demo+'/?source=platform')
+  await expect(row(page,first)).toContainText('¥0.00')
+  await expect(page.locator('.xTabs [aria-current=true]')).toHaveText('全部配件')
+  await expect(page.locator('.xTabs button')).toHaveCount(0)
+  await page.getByRole('button',{name:'下一页',exact:true}).click()
+  await expect(row(page,third)).toBeVisible()
+  await expect(row(page,first)).toHaveCount(0)
+  await page.getByRole('searchbox').fill(first)
+  await expect(row(page,first)).toBeVisible() // debounced search does not need Enter
+  await expect(row(page,third)).toHaveCount(0)
+  expect(jobs.some(q=>q.page==='2')).toBeTruthy()
+  expect(jobs.at(-1)).toEqual({q:first,page:'1'})
+  expect(receipts).toEqual([])
 })

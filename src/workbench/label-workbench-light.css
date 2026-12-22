@@ -1,0 +1,78 @@
+/* Workbench shell only. Physical-label and print-document CSS are untouched. */
+body:has(.xDesk) { background:#f3f4f8; }
+.xDesk { --ll-blue:#0869ee; --ll-sub:#626b78; --ll-line:#e9ebf0; box-sizing:border-box; margin:auto; max-width:990px;
+  padding:max(env(safe-area-inset-top),6px) max(15px,env(safe-area-inset-right)) 0 max(15px,env(safe-area-inset-left));
+  min-height:100dvh; display:flex; flex-direction:column; color:#191b22; font:14px -apple-system,BlinkMacSystemFont,"PingFang SC",Arial,sans-serif; }
+.xDesk *, .ll-overlay * { box-sizing:border-box; }
+.xDesk :where(button):not(.ant-btn), .ll-overlay :where(.ll-close,.ll-icon) {
+  cursor:pointer; background:none; border:0; color:var(--ll-blue,#0869ee); padding:0; font:inherit;
+  display:flex; align-items:center; justify-content:center; gap:5px; touch-action:manipulation; }
+.xDesk button:disabled,.ll-overlay button:disabled { opacity:.45; cursor:default; }
+.xDesk :where(button,input):focus-visible,.ll-overlay :where(button,input):focus-visible,.ll-check:has(:focus-visible) {
+  outline:2px solid #175ac2; outline-offset:1px; }
+.xTop,.xLine,.xFind,.xBar,.xCaption,.xSteps,.xPager,.xRow,.ll-overlay-head,.ll-summary,.ll-proof { display:flex; align-items:center; }
+.xTop { min-height:55px; gap:10px; }.xTop h1{font-size:23px;margin:0;letter-spacing:-.7px}.xTop .xSettings{margin-inline-start:auto;min-height:44px;padding:0 4px}
+.xTabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:2px; background:#e5e7ee; padding:3px; border-radius:12px; min-height:39px; margin:4px 0 12px; }
+.xTabs span { display:grid; place-items:center; min-width:0; white-space:nowrap; color:#67707e; font-size:14px; }
+.xTabs [aria-current=true]{color:#171b21;font-weight:620;background:white;border-radius:9px;box-shadow:0 1px 5px #2127391c;}
+.xFind { background:white; color:#737c8c; border-radius:13px; padding:0 12px; gap:7px; min-height:43px; }
+.xFind input { font:inherit; font-size:16px; outline:0; border:none; flex:1; min-width:0; background:transparent; color:#191b22; }
+.xFind input::placeholder { color:#737c8c; font-size:14px; }.xFind input::-webkit-search-cancel-button{display:none}
+.xFind:focus-within{box-shadow:0 0 0 2px #137aff40}.xFind button{min-width:32px;min-height:43px}
+.xLine,.xCaption,.ll-summary,.ll-proof,.ll-overlay-head { justify-content:space-between; gap:8px; }
+.xLine { min-height:45px; padding:0 4px; }.xLine h2{margin:0;font-size:14px;font-weight:600}.xLine button{min-height:44px;min-width:44px}
+.xList,.xBoard,.xEmpty { border-radius:18px; overflow:hidden; background:white; }.xList{margin:0;padding:0;list-style:none}
+.xRow { position:relative; padding-inline-end:5px; min-height:77px; }.xRow+.xRow:before{content:'';height:1px;position:absolute;inset:0 12px auto 44px;background:var(--ll-line);pointer-events:none}
+.ll-check { flex:0 0 44px; min-height:44px; align-self:stretch; display:grid; place-items:center; position:relative; cursor:pointer;}
+.ll-check input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer;}
+.ll-check i,.ll-overlay .ll-close { display:grid;place-items:center;border-radius:50%;background:#eef0f5;width:32px;height:32px;color:#555d6a; }
+.ll-check i{width:22px;height:22px;border:1.4px solid #aeb7c5;background:white;color:transparent;transition:.16s;pointer-events:none;}
+.ll-check input:checked+i{background:var(--ll-blue);border-color:var(--ll-blue);color:white;}
+.ll-check:has(input:disabled){opacity:.45;cursor:default}
+.xDesk .xItem{flex:1;min-width:0;text-align:start;justify-content:flex-start;gap:11px;align-self:stretch;color:inherit}
+.xText{min-width:0;overflow-wrap:anywhere}
+.xText strong{display:block;font-size:15px;font-weight:600;line-height:1.4}.xText code{display:block;color:#606777;font:13px/1.52 -apple-system,BlinkMacSystemFont,Arial,sans-serif;letter-spacing:.4px}
+.xText span,.xText em{font-style:normal;font-size:12px;color:var(--ll-sub)}.xText em{margin-inline-start:7px;font-size:11px;color:#16805e}
+.xText .ll-pending{margin-inline-start:7px;color:#9a4c13}
+.xDesk .xPrintOne{flex:0 0 44px;width:44px;height:44px;font-size:13px}
+.xThumb{display:block;width:33px;height:48px;position:relative;flex:none;margin-inline-start:1px}
+.xThumb:before{content:'';position:absolute;inset:0 4px;border-radius:6px;border:2px solid #202431;box-shadow:0 2px 4px #0002;background:radial-gradient(ellipse at 15% 120%,#6db7fc 11%,#3053b3 48%,#13234e 50%,transparent 52%),linear-gradient(135deg,#252b62,#79b6ff 43%,#e0eafa 59%,#415aab 65%)}
+.xThumb:after{content:'';position:absolute;top:3px;left:13px;width:7px;height:2px;border-radius:2px;background:#151923}
+.xThumb.t1:before{inset:8px 4px;background:linear-gradient(130deg,#777,#21242c 50%,#aaa);border-color:#474852;transform:rotate(10deg)}
+.xThumb.t1:after,.xThumb.t1 b{position:absolute;left:7px;top:8px;width:17px;height:17px;background:radial-gradient(circle at 35% 35%,#89b4eb,#21293f 14%,#0f1116 25%,#293142 47%,#03050a 55%);border-radius:50%;border:1px solid #a8adba;box-shadow:0 0 0 1px #383b47}
+.xThumb.t1 b{top:23px;left:10px}
+.xThumb.t2:before{background:linear-gradient(120deg,#aaaeb8,#f9f9fb 56%,#c4c8cc);border-color:#949aa6;box-shadow:inset 0 0 0 2px white,0 2px 4px #0001}
+.xThumb.t2:after{top:3px;left:7px;width:11px;height:13px;border-radius:3px;background:#fafafa;border:1px solid #939ba8}
+.xThumb.t3:before{background:linear-gradient(140deg,#d2e4f2,#93b5d2);border-color:#98aec4}.xThumb.t3:after{top:4px;left:8px;width:6px;height:6px;border-radius:50%;box-shadow:5px 5px #212739}
+.xThumb.ll-generic{height:31px;margin-inline-start:1px}.xThumb.ll-generic:before{inset:5px;border:1px solid #91a1b5;background:#dde8f8;border-radius:4px;transform:rotate(-8deg)}.xThumb.ll-generic:after{left:12px;top:12px;width:10px;height:7px;background:#8a9cba}
+.xItem[aria-pressed=true] strong{color:var(--ll-blue)}
+.xDesk .xPaper{color:#566071;font-size:13px}
+.xDesk .xStage,.ll-overlay .xStage{display:block;position:relative;width:100%;height:clamp(152px,23dvh,238px);background:radial-gradient(#c6d2e5 .8px,transparent 1px) 0 0/12px 12px,#e8eef7;touch-action:pan-y;overflow:hidden}
+.xStage .label-preview-fit{inset:16px 35px}.xStage .label-preview{outline:0;border-radius:2px;box-shadow:0 2px 6px #233c641a,0 6px 18px #233c641a;text-align:left}
+.xStage>i{position:absolute;right:9px;top:9px;color:#566884;background:#ffffffc9;border-radius:50%;width:29px;height:29px;display:grid;place-items:center}
+.xCaption{min-height:44px;padding:0 7px 0 15px;font-size:13px}.xCaption strong{font-weight:550;overflow-wrap:anywhere}
+.xPager{flex:none}.xPager button,.ll-overlay .xPager button{width:44px;height:44px}.xPager span{font-variant-numeric:tabular-nums;color:#626b78;white-space:nowrap}
+.xGrid{margin-bottom:14px}.xLeft,.xRight{min-width:0}
+.xDesk .xFooter{background:white;position:sticky;bottom:0;margin:auto -15px 0;padding:10px 15px max(11px,env(safe-area-inset-bottom));border-top:1px solid var(--ll-line);z-index:3}
+.xBar{gap:18px}.xCopies>span{font-size:12px;color:#656c76}.xSteps{margin-top:3px;background:#f0f2f6;border-radius:10px}
+.xDesk .xSteps button{height:40px;width:36px}.xDesk .xSteps button:nth-child(2){color:#191b22;font-weight:600}
+.xDesk button.xMain{border-radius:15px;background:var(--ll-blue);color:white;flex:1;height:52px;font-size:16px;font-weight:560;gap:8px;width:100%;padding-inline:6px}
+.xMain strong{font-weight:560}.xMain span{font-size:12px;border-left:1px solid #ffffff60;padding-left:8px;font-weight:400;white-space:nowrap}
+.xEmpty{padding:26px 14px;text-align:center;color:var(--ll-sub)}.xEmpty button{margin:8px auto 0;min-height:44px}
+.ll-overlay .ant-modal-content,.ll-overlay .ant-modal-container{border-radius:22px}
+.ll-overlay-head{font-size:18px;margin-bottom:14px}.ll-overlay .xStage.large{height:min(50dvh,392px);border-radius:14px}.large .label-preview-fit{inset:14px}
+.ll-overlay .ll-close{width:40px;height:40px;flex:none}.ll-overlay .ll-icon{min-height:44px}
+.ll-proof,.ll-summary{padding:13px 0;border-bottom:1px solid #e9ebf0;gap:10px}.ll-summary strong{font-size:17px}
+.ll-proof span,.ll-summary span,.ll-output-note{color:#626b78;font-size:13px}.ll-proof span{overflow-wrap:anywhere}
+.ll-overlay .label-workbench-controls{font:inherit;min-width:0}.ll-overlay .label-workbench-controls .ant-btn{min-height:44px}
+.ll-pages{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:7px}.xDesk .ll-pages button{min-height:44px}
+.ll-notice{margin-bottom:10px}
+@media(max-width:759px){.ll-overlay .ant-modal{top:auto;margin:0;width:100%!important;max-width:none;padding:0}.ll-overlay .ant-modal-wrap{display:flex;align-items:flex-end}.ll-overlay .ant-modal-content,.ll-overlay .ant-modal-container{border-radius:23px 23px 0 0;max-height:90dvh;overflow:auto;padding-bottom:max(18px,env(safe-area-inset-bottom))}}
+@media(max-width:360px){.xDesk{padding-inline:10px}.xDesk .xFooter{margin-inline:-10px;padding-inline:10px}.xDesk .xItem{gap:5px}.xText strong{font-size:13px}.xTabs span{font-size:13px}.xBar{gap:9px}.xDesk button.xMain{font-size:14px;gap:5px}.xDesk .xSteps button{width:32px}}
+@media(min-width:760px){.xDesk{padding-top:28px;min-height:0}.xTabs{width:440px;margin-bottom:22px}.xGrid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:22px}.xDesk .xStage{height:clamp(240px,32vh,320px)}.xDesk .xFooter{margin:4px 0 0;border-radius:18px}.xCopies{display:flex;align-items:center;gap:16px}.xBar{justify-content:space-between}.xBar button.xMain{max-width:350px}}
+@media(prefers-reduced-motion:reduce){.xDesk *, .ll-overlay *{transition:none!important;animation:none!important}}
+
+
+.ll-overlay .label-workbench-settings { display:block; margin:0 0 10px; padding:0; background:transparent; }
+.ll-overlay .xStage.large .label-preview { border:0; }
+.xList { max-height:clamp(250px,42dvh,460px); overflow-y:auto; overscroll-behavior:contain; }
