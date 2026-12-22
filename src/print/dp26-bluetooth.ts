@@ -18,6 +18,7 @@ let connection: Connection = { ready: false }
 let lastPrinter: PrinterChoice | undefined
 let activeSessions = 0
 let reconnectRequested = false
+let authorizedSelection: string | undefined
 let connectingDevice: AuthorizedDevice | undefined
 const printerKey = 'muchen-label-print.dp26.deviceId'
 const listeners = new Set<() => void>()
@@ -51,6 +52,7 @@ export function useDp26Session(enabled: boolean) {
       active = false
       if (--activeSessions === 0) {
         reconnectRequested = false
+        authorizedSelection = undefined
         if (connection.busy === 'connect') connectingDevice?.gatt?.disconnect()
         reconcileConnection()
       }
@@ -77,10 +79,31 @@ function reconcileConnection() {
   if (!sdk || connection.busy) return
   if (activeSessions === 0) {
     if (connection.device) void disconnectDp26().catch(() => undefined)
+  } else if (authorizedSelection) {
+    const selected = authorizedSelection
+    if (connection.device && lastPrinter?.deviceId !== selected) {
+      authorizedSelection = undefined
+      reconnectRequested = false
+      void disconnectDp26().then(() => {
+        if (activeSessions && !connection.device) acceptDp26HostSelection(selected)
+      }).catch(() => undefined)
+      return
+    }
+    authorizedSelection = undefined
+    reconnectRequested = false
+    if (!connection.device) void connectDp26(false, selected).catch(() => undefined)
   } else if (reconnectRequested) {
     reconnectRequested = false
     if (!connection.device) void connectDp26(false).catch(() => undefined)
   }
+}
+
+/** A same-origin host may hand off an ID selected in its real click handler.
+ * The browser grant is still looked up here; an ID alone never grants permission. */
+export function acceptDp26HostSelection(deviceId: string) {
+  if (!activeSessions || typeof deviceId !== 'string' || !deviceId || deviceId.length > 256) return
+  authorizedSelection = deviceId
+  reconcileConnection()
 }
 
 export function bluetoothAvailable() {
@@ -109,15 +132,14 @@ function sdkDeviceCache(api: LPAPI) {
   return cache instanceof Map ? cache : undefined
 }
 
-async function rememberedPrinter(cache: Map<string, AuthorizedDevice> | undefined): Promise<PrinterChoice | undefined> {
-  if (lastPrinter) return lastPrinter
+async function rememberedPrinter(cache: Map<string, AuthorizedDevice> | undefined, explicitId?: string): Promise<PrinterChoice | undefined> {
   if (!cache) return
   const { bluetooth } = navigator as Navigator & { bluetooth?: { getDevices?: () => Promise<AuthorizedDevice[]> } }
   const authorized = (await bluetooth?.getDevices?.() ?? []).filter(device => device.gatt && /^DP26/i.test(device.name ?? ''))
   let savedId: string | null = null
   try { savedId = localStorage.getItem(printerKey) } catch { /* The browser can disable storage. */ }
-  const device = savedId ? authorized.find(item => item.id === savedId)
-    : authorized.length === 1 ? authorized[0] : undefined
+  const target = explicitId || lastPrinter?.deviceId || savedId
+  const device = target ? authorized.find(item => item.id === target) : authorized.length === 1 ? authorized[0] : undefined
   if (!device?.name) return
   cache.set(device.id, device)
   return { name: device.name, deviceId: device.id }
@@ -137,7 +159,7 @@ async function choosePrinter(api: LPAPI): Promise<PrinterChoice> {
   return picked
 }
 
-export async function connectDp26(interactive = true) {
+export async function connectDp26(interactive = true, explicitId?: string) {
   if (!sdk || !activeSessions || connection.busy || connection.device) return
   let deadline: ReturnType<typeof setTimeout> | undefined
   update({ busy: 'connect' })
@@ -145,7 +167,7 @@ export async function connectDp26(interactive = true) {
     const api = sdk.LPAPI.getInstance({ webBLE: true, logLevel: 0 })
     printer = api
     const cache = sdkDeviceCache(api)
-    const picked = interactive ? await choosePrinter(api) : await rememberedPrinter(cache)
+    const picked = interactive ? await choosePrinter(api) : await rememberedPrinter(cache, explicitId)
     if (!picked || !activeSessions) return
     const { name, deviceId } = picked
     connectingDevice = cache?.get(deviceId)

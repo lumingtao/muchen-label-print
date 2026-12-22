@@ -739,3 +739,100 @@ test('unified host keeps authenticated pagination, search and output selection w
   expect(decode(pdfImage(bytes).crop(0,128,320,92))).toBe(first)
   expect(receipts).toEqual([])
 })
+
+for (const mode of ['parts-host','unmatched-host','platform-fallback','multiple-unremembered','remembered','cancel','unsupported']) test('DP26 workbench connection: '+mode, async ({page,demo})=>{
+  const receipts=[]
+  await page.addInitScript(({mode})=>{
+    localStorage.setItem('muchen-label-print.method','bluetooth')
+    if(mode==='remembered')localStorage.setItem('muchen-label-print.dp26.deviceId','fixture-B')
+    localStorage.setItem('ump_user',JSON.stringify({id:73}))
+    localStorage.setItem('ump_access_token','mock-local-test-access')
+    window.dp26Requests=[];window.dp26Opened=[];window.dp26Output=0
+    const device=id=>({id,name:'DP26 '+id,gatt:{disconnect(){}}})
+    Object.defineProperty(navigator,'bluetooth',{value:mode==='unsupported'?undefined:{
+      getDevices:async()=>mode==='remembered'||mode==='multiple-unremembered'?[device('fixture-A'),device('fixture-B')]:
+        localStorage.getItem('dp26-test-grant')?[device('fixture-A'),device('fixture-B')]:[],
+      requestDevice:options=>{
+        window.dp26Requests.push({active:navigator.userActivation.isActive,stack:window.dp26HostClick===true,options})
+        if(mode==='cancel')return Promise.reject(new DOMException('Cancelled','NotFoundError'))
+        localStorage.setItem('dp26-test-grant','yes')
+        return Promise.resolve(device(mode==='unmatched-host'?'fixture-C':'fixture-B'))
+      }
+    }})
+  },{mode})
+  const sdk=`
+    let connected=false;const cache=new Map();
+    export const LPA_Result={OK:0};
+    export class LPAPI {
+      static getInstance(){return new LPAPI()}
+      Printer={getBLEManager:()=>({adapter:{mDeviceMap:cache}})}
+      async requestDevice({deviceFound}) {
+        const d=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'DP26'}]})
+        cache.set(d.id,d);const item={name:d.name,deviceId:d.id};deviceFound?.([item]);return {statusCode:0,resultInfo:[item]}
+      }
+      async openPrinter({deviceId}){window.dp26Opened.push(deviceId);connected=cache.has(deviceId);return {statusCode:connected?0:1}}
+      async closePrinter(){connected=false;return {statusCode:0}}
+      isPrinterOpened(){return connected}
+      getPrinterWidthMM(){return 48}
+      startJob(){window.dp26Output++;return true}
+    }`
+  await page.route('**/assets/index.esm-*.js',route=>route.fulfill({contentType:'text/javascript',body:sdk}))
+  await page.route('**/api/session',route=>route.fulfill({json:{user:{id:17,username:'fixture'}}}))
+  await page.route('**/api/v1/auth/me',route=>route.fulfill({json:{data:{id:73}}}))
+  await page.route('**/api/label-print/jobs?**',route=>route.fulfill({json:{items:(mode==='parts-host'||mode==='unmatched-host')?[{kind:'device',id:'RX-1002',code:'RX-1002',model:'测试机型',spec:'',conditionMark:null,imei:null,serial:'DEMO123456',idLocked:null,prints:0,status:'待拆解'}]:
+    [{id:'u1',code:first,model:'测试机型',part:'屏幕',grade:'A',price:10,prints:0,status:'在库'}],page:1,pageSize:20,total:1}}))
+  await page.route('**/api/label-print/confirm',route=>{receipts.push(route.request().url());return route.abort()})
+  await page.route('**/dp26-host-fixture',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><button id="launch">打标</button><iframe allow="bluetooth 'self'"></iframe><script>
+    const frame=document.querySelector('iframe');let result;
+    document.getElementById('launch').onclick=()=>{
+      window.dp26HostClick=true;
+      result=navigator.bluetooth.requestDevice({filters:[{namePrefix:'DP26'}]}).then(d=>d.id,()=>null);
+      window.dp26HostClick=false;
+      frame.src='/?source=parts&intakeId=RX-1002&unitId=__parts_whole_device__';
+    };
+    addEventListener('message',event=>{if(event.origin===location.origin&&event.source===frame.contentWindow&&event.data?.type==='muchen-label-print:dp26-ready')
+      result.then(deviceId=>frame.contentWindow.postMessage({type:'muchen-label-print:dp26-selected',deviceId},location.origin))});
+  </script>`}))
+  await page.setViewportSize({width:390,height:844})
+  if(mode==='parts-host'||mode==='unmatched-host'){
+    await page.goto(demo+'/dp26-host-fixture')
+    await page.getByRole('button',{name:'打标'}).click()
+    const frame=page.frameLocator('iframe')
+    await expect(frame.getByRole("list",{name:"可打印整机"})).toBeVisible()
+    if(mode==='unmatched-host'){
+      await expect(frame.getByRole('dialog',{name:'连接 DP26'})).toBeVisible()
+      await expect(frame.getByRole('dialog',{name:'连接 DP26'}).getByRole('button',{name:'连接 DP26'})).toBeEnabled()
+      expect(await page.frames()[1].evaluate(()=>window.dp26Opened)).toEqual([])
+    }else await expect.poll(()=>page.frames()[1].evaluate(()=>window.dp26Opened)).toEqual(['fixture-B'])
+    expect(await page.evaluate(()=>window.dp26Requests.map(x=>[x.active,x.stack]))).toEqual([[true,true]])
+    expect(await page.frames()[1].evaluate(()=>window.dp26Requests)).toEqual([])
+    if(mode==='parts-host')await expect(frame.getByRole('dialog',{name:'连接 DP26'})).toHaveCount(0)
+  }else{
+    await page.goto(demo+'/?source=platform&orderId=ORDER-DEMO')
+    await expect(row(page,first)).toBeVisible()
+    if(mode==='unsupported'){
+      await expect(page.getByRole('dialog',{name:'连接 DP26'})).toHaveCount(0)
+      await expect(batchButton(page)).toBeEnabled()
+    }else if(mode==='remembered'){
+      await expect.poll(()=>page.evaluate(()=>window.dp26Opened)).toEqual(['fixture-B'])
+      await expect(page.getByRole('dialog',{name:'连接 DP26'})).toHaveCount(0)
+      expect(await page.evaluate(()=>window.dp26Requests)).toEqual([])
+    }else{
+      const prompt=page.getByRole('dialog',{name:'连接 DP26'})
+      await expect(prompt).toBeVisible()
+      expect(await page.evaluate(()=>window.dp26Opened)).toEqual([])
+      await prompt.getByRole('button',{name:'连接 DP26'}).click()
+      expect(await page.evaluate(()=>window.dp26Requests.map(x=>x.active))).toEqual([true])
+      if(mode==='cancel'){
+        await prompt.getByRole('button',{name:'稍后连接'}).click()
+        await expect(prompt).not.toBeVisible()
+        expect(await page.evaluate(()=>window.dp26Opened)).toEqual([])
+      }else{
+        await expect.poll(()=>page.evaluate(()=>window.dp26Opened)).toEqual(['fixture-B'])
+        await expect(prompt).not.toBeVisible()
+      }
+    }
+  }
+  expect(receipts).toEqual([])
+  for(const frame of page.frames())expect(await frame.evaluate(()=>window.dp26Output||0)).toBe(0)
+})

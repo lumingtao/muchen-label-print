@@ -3,6 +3,7 @@ import { Alert, Button, Modal, Spin } from 'antd'
 import { FittedLabelPreview, LabelPrintPanel, labelPrintAction, maxCopies, useLabelPrint, type LabelFields } from '../print/label-print'
 import { LabelHttpError, newRequestId, type LabelConfirmation, type LabelJobItem, type LabelPage, type LabelPrintApi, type LabelScope } from './client'
 
+import { acceptDp26HostSelection } from '../print/dp26-bluetooth'
 import { IosLabelPdfActions } from '../print/ios-label-pdf-actions'
 import { ItemThumb, usePreviewSwipe, WorkbenchIcon } from './label-workbench-icon'
 import './label-workbench-light.css'
@@ -232,6 +233,25 @@ function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = 
   const [keyword, setKeyword] = useState(scope.q ?? '')
   const [searchOpen, setSearchOpen] = useState(!!scope.q)
   const [settings, setSettings] = useState(false)
+  const [connectPrompt, setConnectPrompt] = useState(() => {
+    try { return localStorage.getItem('muchen-label-print.method') === 'bluetooth' } catch { return false }
+  })
+  const dp26Active = job.method === 'bluetooth' && job.canUseBluetooth
+  const dp26Allowed = dp26Active && !loading && !listError && items.length > 0
+  useEffect(() => {
+    if (job.bluetooth.device) setConnectPrompt(false)
+  }, [job.bluetooth.device])
+  useEffect(() => {
+    if (!dp26Allowed || window.parent === window) return
+    function receive(event: MessageEvent) {
+      if (event.origin !== window.location.origin || event.source !== window.parent ||
+          event.data?.type !== 'muchen-label-print:dp26-selected') return
+      if (typeof event.data.deviceId === 'string') acceptDp26HostSelection(event.data.deviceId)
+    }
+    window.addEventListener('message', receive)
+    window.parent.postMessage({type:'muchen-label-print:dp26-ready'}, window.location.origin)
+    return () => window.removeEventListener('message', receive)
+  }, [dp26Allowed])
   const [zoom, setZoom] = useState(false)
   const [intent, setIntent] = useState<{ signature: string; items: LabelJobItem[]; rowId?: string }>()
   const previewBoard = useRef<HTMLElement>(null)
@@ -307,6 +327,7 @@ function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = 
       <button className="xSettings" type="button" disabled={working} onClick={() => setSettings(true)} aria-label="打印设置">
         <WorkbenchIcon name="settings" />设置
       </button>
+      {dp26Allowed && !job.bluetooth.device && !settings && !connectPrompt && <button className="xSettings" type="button" onClick={() => setConnectPrompt(true)}>连接 DP26</button>}
       {onClose && <button type="button" disabled={working} onClick={onClose}>返回系统</button>}
     </header>
     <div className="xTabs" aria-label="打印入口，当前范围由原系统决定" role="group">
@@ -409,6 +430,14 @@ function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = 
         </button>
       </div>
     </footer>
+    <Modal title="连接 DP26" rootClassName="ll-overlay" centered open={dp26Allowed && connectPrompt && !settings && !job.bluetooth.device}
+      onCancel={() => setConnectPrompt(false)} footer={null} width={360} destroyOnHidden>
+      <p role="status">{job.bluetooth.busy === 'connect' ? '正在连接 DP26…' : job.loadError
+        ? '蓝牙模块加载失败。' : job.bluetooth.ready ? '尚未连接打印机。' : '正在准备蓝牙连接…'}</p>
+      <Button type="primary" block disabled={(!job.bluetooth.ready && !job.loadError) || !!job.bluetooth.busy}
+        onClick={() => job.loadError ? job.loadBluetooth() : void job.connect()}>{job.loadError ? '重试准备' : '连接 DP26'}</Button>
+      <Button type="text" block onClick={() => setConnectPrompt(false)}>稍后连接</Button>
+    </Modal>
     <Modal title="打印设置" rootClassName="ll-overlay" open={settings} onCancel={() => setSettings(false)} footer={null}
       destroyOnHidden width={500}>
       <LabelPrintPanel controlsOnly job={job} labels={labels} disabled={saving || !!pending} bluefyUrl={bluefyUrl} />
