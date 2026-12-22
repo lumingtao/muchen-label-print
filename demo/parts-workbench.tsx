@@ -1,3 +1,4 @@
+import { nativeLabelPdfWorker } from './label-pdf-worker-url'
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Spin } from 'antd'
 import { createLabelHttpClient, LabelPrintFeature, type LabelScope } from '../src'
@@ -122,7 +123,7 @@ export function PartsWorkbench({ scope }: { scope: LabelScope }) {
     {sessionError && <div className="demo-section"><Alert type="error" showIcon title={sessionError}
       action={<Button onClick={() => setSessionVersion(value => value + 1)}>重试连接</Button>} /></div>}
     {loading && <Spin aria-label="正在确认员工会话" />}
-    {actor && !account?.must_change_password && !previousAccountPending && <LabelPrintFeature key={actor} api={api} scope={scope}
+    {actor && !account?.must_change_password && !previousAccountPending && <LabelPrintFeature nativePdfWorker={nativeLabelPdfWorker} key={actor} api={api} scope={scope}
       title={scope.intakeId ? '整机标签打印' : undefined}
       onSearchChange={updateSearch} pendingStorageKey={pendingPrefix + actor} />}
   </main>

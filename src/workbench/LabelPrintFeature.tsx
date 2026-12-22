@@ -3,7 +3,7 @@ import { Alert, Button, Modal, Spin } from 'antd'
 import { FittedLabelPreview, LabelPrintPanel, labelPrintAction, maxCopies, useLabelPrint, type LabelFields } from '../print/label-print'
 import { LabelHttpError, newRequestId, type LabelConfirmation, type LabelJobItem, type LabelPage, type LabelPrintApi, type LabelScope } from './client'
 
-import { IosLabelPdfDialog } from '../print/ios-label-pdf-dialog'
+import { IosLabelPdfActions } from '../print/ios-label-pdf-actions'
 import { ItemThumb, usePreviewSwipe, WorkbenchIcon } from './label-workbench-icon'
 import './label-workbench-light.css'
 
@@ -15,6 +15,7 @@ type Props = {
   title?: string
   refreshKey?: number
   pendingStorageKey?: string
+  nativePdfWorker?: string
   onSearchChange?: (query: string) => void
   paginated?: boolean
   formatPrice?: (price: number) => string
@@ -38,12 +39,48 @@ const confirmationIds = (body: LabelConfirmation) => body.kind === 'device' ? [b
 const itemPart = (item: LabelJobItem) => item.kind === 'device' ? '整机' : item.part
 const formatDemoPrice = (price: number) => `¥${price.toFixed(2)}`
 
-export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = '标签打印', refreshKey, pendingStorageKey,
-  formatPrice = formatDemoPrice, onSearchChange, paginated = false }: Props) {
-  const job = useLabelPrint(true, !!scope.intakeId)
+function readSelection(key: string | undefined) {
+  if (key) {
+    try {
+      const data: unknown = JSON.parse(sessionStorage.getItem(key) ?? '[]')
+      if (Array.isArray(data)) return new Map<string, boolean>(data.filter(entry =>
+        Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'boolean'))
+    } catch { /* Keep the selection in this component when storage is unavailable. */ }
+  }
+  return new Map<string, boolean>()
+}
+
+export function LabelPrintFeature(props: Props) {
+  const {orderId,unitId,intakeId} = props.scope ?? {}
+  const scopeKey = JSON.stringify([orderId,unitId,intakeId])
+  return <ScopedLabelPrintFeature key={scopeKey} {...props} scopeKey={scopeKey} />
+}
+
+function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = '标签打印', refreshKey, pendingStorageKey,
+  nativePdfWorker, scopeKey, formatPrice = formatDemoPrice, onSearchChange, paginated = false }: Props & {scopeKey: string}) {
+  const job = useLabelPrint(true, !!scope.intakeId, nativePdfWorker)
+  const scoped = Boolean(scope.orderId || scope.unitId || scope.intakeId)
+  const selectionKey = scoped && pendingStorageKey ? 'muchen-label-selection:' + pendingStorageKey + ':' + scopeKey : undefined
+  const [selection, setSelection] = useState(() => readSelection(selectionKey))
+  function choose(ids: string[], checked: boolean) {
+    setSelection(previous => {
+      const next = new Map(previous)
+      for (const id of ids) {
+        if (checked === scoped) next.delete(id)
+        else next.set(id,checked)
+      }
+      return next
+    })
+  }
+  useEffect(() => {
+    if (!selectionKey) return
+    try {
+      if (selection.size) sessionStorage.setItem(selectionKey, JSON.stringify([...selection]))
+      else sessionStorage.removeItem(selectionKey)
+    } catch { /* The working selection is still in memory. */ }
+  }, [selectionKey,selection])
   const [loaded, setLoaded] = useState<LabelJobItem[]>()
   const items = loaded ?? []
-  const [batchSelection, setSelected] = useState<string[] | null>(null)
   const [previewId, setPreviewId] = useState<string>()
   const [loading, setLoading] = useState(true)
   const [query, setQuery] = useState<string>()
@@ -89,21 +126,18 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
       setPageInfo(paginated && !exactItem && currentPage && pageSize && total !== undefined
         ? { page: currentPage, pageSize, total } : undefined)
       setLoaded(next)
-      setSelected(previous => !next.length ? null : previous ? previous.filter(id => next.some(item => item.id === id)) :
-        next.filter(item => item.prints === 0).map(item => item.id))
     }).catch(error => {
       if (current) {
         setPageInfo(undefined)
         setLoaded(undefined)
-        setSelected(null)
         setListError(error instanceof Error ? error.message : '无法读取标签。')
       }
     }).finally(() => { if (current) setLoading(false) })
     return () => { current = false }
   }, [api, list, revision, working, refreshKey, paginated, exactItem])
 
-  const checked = batchSelection ?? []
-  const chosen = items.filter(item => checked.includes(item.id))
+  const chosen = items.filter(item => selection.get(item.id) ?? scoped)
+  const checked = new Set(chosen.map(item => item.id))
   const fields = (item: LabelJobItem): LabelFields => ({
     code: item.code, model: item.model, part: itemPart(item), grade: item.kind === 'device' ? item.spec : item.grade,
     price: item.kind === 'device' ? '' : formatPrice(item.price),
@@ -117,7 +151,6 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
   const pendingIds = new Set(pending ? confirmationIds(pending.body) : [])
 
   function changePage(next: number) {
-    setSelected(null)
     setPreviewId(undefined)
     setPage(next)
   }
@@ -150,7 +183,7 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
       await api.confirm(task.body)
     }
     rememberPending(null)
-    if (task.batch) setSelected(current => current?.filter(id => !confirmationIds(task.body).includes(id)) ?? null)
+    if (task.batch) choose(confirmationIds(task.body),false)
     setRevision(value => value + 1)
   }
 
@@ -208,10 +241,7 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
   const search = useCallback((value: string) => {
     const next = value.trim()
     if (next === (q ?? '')) return
-    if (paginated && page !== 1) {
-      setSelected(null)
-      setPage(1)
-    }
+    if (paginated && page !== 1) setPage(1)
     setPreviewId(undefined)
     setLoading(true)
     setQuery(next)
@@ -232,7 +262,7 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
   const swipe = usePreviewSwipe(stepPreview)
   const paperLabel = job.hasValidPaper ? [job.paper.width, job.paper.height].join(' × ') + ' mm' : '检查纸型'
   const printCaption = job.hasValidPaper && job.hasValidCopies
-    ? (job.method === 'ios' ? '生成 PDF · ' : '打印 ') + (chosen.length * (job.copies ?? 0)) + ' 张' : '检查打印设置'
+    ? (job.method === 'ios' ? '打开 PDF · ' : '打印 ') + (chosen.length * (job.copies ?? 0)) + ' 张' : '检查打印设置'
   const describe = (item: LabelJobItem) => item.kind === 'device' ? item.model : item.part + ' · ' + item.model
   const detail = (item: LabelJobItem) => item.kind === 'device' ? [item.spec, item.conditionMark].filter(Boolean).join(' · ')
     : [item.grade, formatPrice(item.price)].filter(Boolean).join(' · ')
@@ -247,6 +277,7 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
   function requestOutput(item?: LabelJobItem) {
     const targets = item ? [item] : chosen
     if (blocked || !job.canPrint(targets.length)) return
+    if (job.method === 'ios') { void startPrint(item); return }
     if (item) showPreview(item)
     setIntent({ signature:signature(targets), items:[...targets], rowId:item?.id })
   }
@@ -313,8 +344,8 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
             <WorkbenchIcon name="search" size={17} />
           </button>}
           {items.length > 1 && !searchPending && <button type="button" disabled={listLocked}
-            onClick={() => setSelected(checked.length === items.length ? [] : items.map(item => item.id))}>
-            {checked.length === items.length ? '取消全选' : pages > 1 ? '全选本页' : '全选'}
+            onClick={() => choose(items.map(item => item.id),checked.size < items.length)}>
+            {checked.size === items.length ? '取消全选' : pages > 1 ? '全选本页' : '全选'}
           </button>}
         </div>
         {loading || searchPending ? <div className="xEmpty" role="status"><Spin size="small" /> 正在读取标签</div>
@@ -322,8 +353,8 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
             {items.map(item => <li className="xRow" key={item.id}>
               <label className="ll-check">
                 <input type="checkbox" aria-label={'选择 ' + itemPart(item) + ' ' + item.code}
-                  checked={checked.includes(item.id)} disabled={listLocked}
-                  onChange={event => setSelected(event.currentTarget.checked ? [...checked,item.id] : checked.filter(id => id !== item.id))} />
+                  checked={checked.has(item.id)} disabled={listLocked}
+                  onChange={event => choose([item.id],event.currentTarget.checked)} />
                 <i aria-hidden="true"><WorkbenchIcon name="check" size={16} /></i>
               </label>
               <button type="button" className="xItem" aria-label={'预览 ' + itemPart(item) + ' ' + item.code}
@@ -392,7 +423,7 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
         <div className="xCaption"><span>{paperLabel}</span>{pager()}</div>
       </>}
     </Modal>
-    <Modal title={job.method === 'ios' ? '确认生成微打 PDF' : '确认打印'} rootClassName="ll-overlay" open={!!intent}
+    <Modal title="确认打印" rootClassName="ll-overlay" open={!!intent}
       width={460} destroyOnHidden okText={intent ? outputAction(intent.items) : '确认打印'} cancelText="取消"
       okButtonProps={{disabled:!canConfirm}} onOk={confirmOutput} onCancel={() => setIntent(undefined)}>
       {intent && <>
@@ -403,9 +434,8 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
           <strong>{describe(item)}</strong><span>{item.code}</span>
         </div>)}
         {!canConfirm && <p className="ll-output-note" role="alert">打印范围或设置已变化。请取消后重新选择。</p>}
-        {job.method === 'ios' && <p className="ll-output-note">生成 PDF 不发送、不登记。分享需在下一步单独确认。</p>}
       </>}
     </Modal>
-    <IosLabelPdfDialog files={job.iosPdfs} onClose={job.closeIosPdfs} />
+    {!listError && <IosLabelPdfActions options={job.pdfOptions} onOpen={job.openPdfAgain} onSave={job.savePdf} onClose={job.closePdfOptions} />}
   </section>
 }

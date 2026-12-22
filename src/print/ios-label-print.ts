@@ -67,19 +67,21 @@ export function prepareIosLabelPdfs(entries: readonly PdfEntry[], copies: number
     if (group) group.labels.push(label)
     else groups.set(key, { paper, labels: [label] })
   }
-  const date = new Date().toISOString().slice(0,19).replace(/[-:T]/g, '')
-  const suffix = Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2,'0')).join('')
-  return [...groups].map(([size, group], index) => {
+  const now = new Date()
+  const two = (number: number) => String(number).padStart(2, '0')
+  const date = String(now.getFullYear()) + two(now.getMonth()+1) + two(now.getDate()) + '-' +
+    two(now.getHours()) + two(now.getMinutes()) + two(now.getSeconds())
+  const suffix = randomHex(4)
+  return [...groups.values()].map((group, index) => {
     const pages = group.labels.flatMap(label => Array<HTMLCanvasElement>(copies).fill(renderLabelCanvas(group.paper, label)))
-    const name = ['DP26', size + 'mm', date, suffix, String(index+1).padStart(2,'0')].join('-') + '.pdf'
+    const models = [...new Set(group.labels.map(label => label.model.trim()).filter(Boolean))]
+    const model = Array.from((models[0] ?? '标签').normalize('NFC')
+      .replace(/[^\p{L}\p{M}\p{N} ._-]/gu, '-').replace(/\s+/g, ' ')
+      .replace(/^[ ._-]+|[ ._-]+$/g, '')).slice(0, 42).join('') || '标签'
+    const title = model + (models.length > 1 ? '等' + models.length + '款' : '')
+    const name = title + '-' + date + '-' + suffix + (groups.size > 1 ? '-' + (index+1) : '') + '.pdf'
     return { file: new File([encodeLabelPdf(group.paper, pages)], name, { type: 'application/pdf' }), paper: group.paper, pages: pages.length }
   })
-}
-
-export function canShareLabelPdf(file: File) {
-  try {
-    return window.isSecureContext && typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] }) === true
-  } catch { return false }
 }
 
 export function downloadLabelPdf(file: File) {
@@ -94,4 +96,83 @@ export function downloadLabelPdf(file: File) {
     // Keep the file available until the browser's download has read the URL.
     window.setTimeout(() => URL.revokeObjectURL(url), 30000)
   }
+}
+
+function randomHex(bytes: number) {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), byte => byte.toString(16).padStart(2,'0')).join('')
+}
+
+/** Reserve synchronously, while the print click still has native user activation. */
+export function reserveLabelPdfTab() {
+  try {
+    const tab = window.open('about:blank', '_blank')
+    if (!tab) return
+    tab.opener = null
+    return tab
+  } catch { return }
+}
+
+export async function registerNativeLabelPdf(workerUrl: string): Promise<ServiceWorkerRegistration | undefined> {
+  if (!window.isSecureContext || !navigator.serviceWorker) return
+  try {
+    const url = new URL(workerUrl)
+    const scope = new URL('.', url)
+    const workbench = new URL('../', scope)
+    if (url.origin !== location.origin || !scope.pathname.endsWith('/assets/') ||
+      ![workbench.pathname, workbench.pathname + 'index.html'].includes(location.pathname)) return
+    // Do not replace an unrelated SW if this business app's assets scope is already taken.
+    const existing = await navigator.serviceWorker.getRegistration(scope.href)
+    const scripts = [existing?.active, existing?.installing, existing?.waiting].filter(worker => !!worker)
+    if (existing && existing.scope === scope.href && scripts.some(worker =>
+      !/^label-pdf-native-worker(?:-[\w-]+)?\.js$/.test(new URL(worker.scriptURL).pathname.split('/').pop() ?? ''))) return
+    return await navigator.serviceWorker.register(url.href, { scope:scope.href, updateViaCache:'none' })
+  } catch { return }
+}
+
+async function activeWorker(registration: ServiceWorkerRegistration | undefined, workerUrl: string | undefined, deadline: number) {
+  // A browser may still be installing the first time the user taps print.
+  while (registration && Date.now() < deadline) {
+    const active = registration.active
+    if (active?.state === 'activated' && active.scriptURL === workerUrl) return active
+    await new Promise<void>(resolve => window.setTimeout(resolve, 35))
+  }
+}
+
+async function nativeLabelPdfUrl(file: File, registration: Promise<ServiceWorkerRegistration | undefined> | undefined,
+  workerUrl: string | undefined) {
+  if (!registration || !workerUrl) return
+  const budget = 1600
+  const deadline = Date.now() + budget
+  try {
+    let timer = 0
+    const ready = await Promise.race([registration, new Promise<undefined>(resolve => {
+      timer = window.setTimeout(resolve, budget)
+    })]).finally(() => window.clearTimeout(timer))
+    const worker = await activeWorker(ready, workerUrl, deadline)
+    if (!worker || !ready) return
+    const id = randomHex(16)
+    const channel = new MessageChannel()
+    const ok = await new Promise<boolean>(resolve => {
+      const timeout = window.setTimeout(() => resolve(false), Math.max(50, deadline - Date.now()))
+      channel.port1.onmessage = event => { window.clearTimeout(timeout); resolve(event.data?.ok === true) }
+      try { worker.postMessage({ type:'muchen:native-label-pdf', id, file }, [channel.port2]) }
+      catch { window.clearTimeout(timeout); resolve(false) }
+    }).finally(() => channel.port1.close())
+    if (ok) return new URL('_local-label-pdf/' + id + '/' + encodeURIComponent(file.name), ready.scope).href
+  } catch { /* A native Blob PDF is still available when a named document cannot be served locally. */ }
+}
+
+export async function openReservedLabelPdf(tab: Window, file: File,
+  registration?: Promise<ServiceWorkerRegistration | undefined>, workerUrl?: string): Promise<'named' | 'blob' | 'closed'> {
+  const nameUrl = await nativeLabelPdfUrl(file, registration, workerUrl)
+  if (tab.closed) return 'closed'
+  if (nameUrl) {
+    tab.location.replace(nameUrl)
+    return 'named'
+  }
+  const blob = URL.createObjectURL(file)
+  try { tab.location.replace(blob) }
+  catch (error) { URL.revokeObjectURL(blob); throw error }
+  window.setTimeout(() => URL.revokeObjectURL(blob), 5 * 60 * 1000)
+  return 'blob'
 }

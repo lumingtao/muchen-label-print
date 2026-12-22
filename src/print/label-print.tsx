@@ -4,8 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { App, Button, Checkbox, Drawer, Input, Radio, Select, Space, theme } from 'antd'
 import { barcodeBars, dotsPerMillimeter } from './label-barcode'
 import { downloadMobileLabels, type MobileLabelHeaders } from './mobile-label-export'
-import { isAppleMobile, prepareIosLabelPdfs, type IosLabelPdf } from './ios-label-print'
-import { IosLabelPdfDialog } from './ios-label-pdf-dialog'
+import { downloadLabelPdf, isAppleMobile, openReservedLabelPdf, prepareIosLabelPdfs, registerNativeLabelPdf, reserveLabelPdfTab, type IosLabelPdf } from './ios-label-print'
+import { IosLabelPdfActions, type LabelPdfOptions } from './ios-label-pdf-actions'
 import { BluefyLink } from './bluefy-link'
 import { bluetoothAvailable, connectDp26, disconnectDp26, prepareDp26, printDp26, useDp26Connection, useDp26Session } from './dp26-bluetooth'
 import { labelLayout, type LabelFields } from './label-layout'
@@ -15,13 +15,14 @@ import { orderQr } from './label-qr'
 export type { LabelFields } from './label-layout'
 type PrintMethod = 'system' | 'bluetooth' | 'ios'
 export function labelPrintAction(method: PrintMethod, { batch, reprint }: { batch?: boolean; reprint?: boolean } = {}) {
-  if (method === 'ios') return '准备微打 PDF'
+  if (method === 'ios') return '打开微打 PDF'
   return (method === 'bluetooth' ? '蓝牙' : '系统') + (reprint ? '补打' : batch ? '批量打印' : '打印')
 }
 
 type Paper = { width: number | null; height: number | null }
 const defaultPaper = { width: 40, height: 30 }
 const defaultDevicePaper = { width: 40, height: 40 }
+const methodKey = 'muchen-label-print.method'
 const paperKey = 'muchen-label-print.dp26.paper'
 const paperRange = { width: { min: 30, max: 54 }, height: { min: 20, max: 100 } }
 const devicePaperRange = { width: { min: 40, max: 54 }, height: { min: 40, max: 100 } }
@@ -135,7 +136,7 @@ function openLabelPrint(labels: LabelFields[], paper: { width: number; height: n
   }
 }
 
-export function useLabelPrint(active = true, wholeDevice = false) {
+export function useLabelPrint(active = true, wholeDevice = false, nativePdfWorker?: string) {
   const { message } = App.useApp()
   const range = wholeDevice ? devicePaperRange : paperRange
   const sizeKey = wholeDevice ? paperKey + '-whole-device' : paperKey
@@ -144,8 +145,23 @@ export function useLabelPrint(active = true, wholeDevice = false) {
   const bluetooth = useDp26Connection()
   const canUseBluetooth = bluetoothAvailable()
   const appleMobile = isAppleMobile()
-  const [method, changeMethod] = useState<PrintMethod>(() => canUseBluetooth ? 'bluetooth' : appleMobile ? 'ios' : 'system')
-  const [iosPdfs, setIosPdfs] = useState<IosLabelPdf[]>([])
+  const [method, setMethod] = useState<PrintMethod>(() => {
+    try {
+      const saved = localStorage.getItem(methodKey)
+      if (saved === 'system' || (saved === 'ios' && appleMobile) || (saved === 'bluetooth' && canUseBluetooth)) return saved
+    } catch { /* Use the browser's default when storage is unavailable. */ }
+    return canUseBluetooth ? 'bluetooth' : appleMobile ? 'ios' : 'system'
+  })
+  const [pdfOptions, setPdfOptions] = useState<LabelPdfOptions>()
+  const pdfRegistration = useRef<Promise<ServiceWorkerRegistration | undefined>>(null)
+  useEffect(() => {
+    pdfRegistration.current = active && method === 'ios' && nativePdfWorker ? registerNativeLabelPdf(nativePdfWorker) : null
+  }, [active,method,nativePdfWorker])
+  function changeMethod(value: PrintMethod) {
+    setMethod(value)
+    setPdfOptions(undefined)
+    try { localStorage.setItem(methodKey,value) } catch { /* Keep the in-memory setting. */ }
+  }
   useDp26Session(active && canUseBluetooth && method === 'bluetooth')
   const [printing, setPrinting] = useState(false)
   const activePrint = useRef(false)
@@ -185,8 +201,21 @@ export function useLabelPrint(active = true, wholeDevice = false) {
     catch (error) { message.error(error instanceof Error ? error.message : '无法断开蓝牙。') }
   }
 
+  async function openPdfAgain(pdf: IosLabelPdf) {
+    const tab = reserveLabelPdfTab()
+    if (!tab) { message.warning('浏览器没有打开新标签页。请允许弹出窗口，或保存 PDF。'); return }
+    try { await openReservedLabelPdf(tab, pdf.file, pdfRegistration.current ?? undefined, nativePdfWorker) }
+    catch { tab.close(); message.warning('无法打开 PDF。请保存后从「文件」打开。') }
+  }
+
+  function savePdf(pdf: IosLabelPdf) {
+    try { downloadLabelPdf(pdf.file) } catch { message.error('无法保存此 PDF，请重试。') }
+  }
+
   async function open(labels: LabelFields[]): Promise<string[]> {
     if (!canPrint(labels.length) || copies === null || !validPaper(paper, range) || activePrint.current) return []
+    // Keep this synchronous, before generating pages or awaiting local browser registration.
+    const pdfTab = method === 'ios' ? reserveLabelPdfTab() : undefined
     activePrint.current = true
     setPrinting(true)
     try {
@@ -200,8 +229,18 @@ export function useLabelPrint(active = true, wholeDevice = false) {
           const saved = savedPaper(device ? paperKey + '-whole-device' : paperKey, itemRange, fallback)
           return { paper: validPaper(saved, itemRange) ? saved : fallback, label }
         })
-        setIosPdfs(prepareIosLabelPdfs(entries, copies))
-        // Preparation, sharing and saving are not printer receipts.
+        setPdfOptions(undefined)
+        const files = prepareIosLabelPdfs(entries, copies)
+        if (!pdfTab) setPdfOptions({files,reason:'blocked'})
+        else {
+          let result: Awaited<ReturnType<typeof openReservedLabelPdf>>
+          try { result = await openReservedLabelPdf(pdfTab, files[0].file, pdfRegistration.current ?? undefined, nativePdfWorker) }
+          catch { pdfTab.close(); result = 'closed' }
+          if (result === 'closed') setPdfOptions({files,reason:'blocked'})
+          else if (result === 'blob') setPdfOptions({files,reason:'fallback'})
+          else if (files.length > 1) setPdfOptions({files:files.slice(1),reason:'more'})
+        }
+        // Opening, sharing and saving PDFs are not printer receipts.
         return []
       }
       if (method === 'bluetooth') {
@@ -214,6 +253,7 @@ ${error}`)
       closePreview.current = openLabelPrint(labels, paper, copies)
       return labels.map(label => label.code)
     } catch (error) {
+      pdfTab?.close()
       if (!(error instanceof Error) || error.name !== 'AbortError') {
         message.error(error instanceof Error ? error.message : '无法打开标签打印。')
       }
@@ -236,7 +276,7 @@ ${error}`)
   return {
     paper, range, wholeDevice, changePaper, hasValidPaper, copies, changeCopies, hasValidCopies, canPrint, open, exportForMobile,
     method, changeMethod, printing, bluetooth, canUseBluetooth, bluetoothPaperFits, appleMobile,
-    iosPdfs, closeIosPdfs: () => setIosPdfs([]),
+    pdfOptions, closePdfOptions: () => setPdfOptions(undefined), openPdfAgain, savePdf,
     connect, disconnect, loadError, loadBluetooth,
   }
 }
@@ -293,7 +333,7 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
           {bluefyHint && <p className="muted">{bluefyHint}</p>}
         </>}
         {job.method === 'ios' && <p className="label-device-status">
-          先生成 PDF，再从分享菜单发送到微打，或下载后在微打导入。
+          打印或补打直接打开 PDF。在浏览器的 PDF 页面分享至微打，或保存后导入。
         </p>}
         {job.method === 'bluetooth' && <>
           <p className="label-device-status" role="status">{job.bluetooth.busy === 'connect' ? '正在连接 DP26…' : job.bluetooth.device
@@ -332,12 +372,12 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
           : job.method === 'bluetooth' ? '填写单张标签尺寸，纸型沿用打印机设置。'
           : '系统打印时选择匹配的纸型，缩放 100%，关闭页眉页脚。'}</p>
         {job.wholeDevice
-          ? <p className="muted">整机标签可用系统打印或 DP26 蓝牙，也可把 PDF 分享至微打，再到微打首页点「打印 PDF」并选择该文件。微打 Excel 无法保留完整字段。</p>
+          ? <p className="muted">整机标签可用系统打印或 DP26 蓝牙，也可打开 PDF 后从浏览器分享至微打，再在微打首页点「打印 PDF」并选择该文件。微打 Excel 无法保留完整字段。</p>
           : <Button disabled={locked || exportDisabled || !labels.length || !job.hasValidCopies}
               onClick={() => job.exportForMobile(labels, mobileHeaders)}>导出微打 Excel</Button>}
       </section>
     </div>
-    {!controlsOnly && <IosLabelPdfDialog files={job.iosPdfs} onClose={job.closeIosPdfs} />}
+    {!controlsOnly && <IosLabelPdfActions options={job.pdfOptions} onOpen={job.openPdfAgain} onSave={job.savePdf} onClose={job.closePdfOptions} />}
   </div>
 }
 

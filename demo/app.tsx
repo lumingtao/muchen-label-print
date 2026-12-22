@@ -1,3 +1,4 @@
+import { nativeLabelPdfWorker } from './label-pdf-worker-url'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Alert, App, Button, Checkbox, ConfigProvider, Input, Space, Tag } from 'antd'
@@ -73,7 +74,7 @@ function DraftWorkbench({ client }: { client: Client }) {
       </Space> : <p>没有待分配的草稿项目。</p>}
       {error && <Alert type="error" showIcon title={error} />}
     </section>
-    <LabelPrintFeature api={api} title="草稿标签打印" refreshKey={revision} />
+    <LabelPrintFeature nativePdfWorker={nativeLabelPdfWorker} api={api} title="草稿标签打印" refreshKey={revision} />
   </>
 }
 
@@ -154,7 +155,7 @@ function Demo() {
     </form>}
     {activityExperiment && <PrintTimeline client={client} revision={activityRevision} />}
     {tokenRequired !== undefined && (!tokenRequired || token) && (draft ? <DraftWorkbench client={client} />
-      : <LabelPrintFeature api={client}
+      : <LabelPrintFeature nativePdfWorker={nativeLabelPdfWorker} api={client}
         scope={scope} />)}
   </main>
 }

@@ -1,6 +1,6 @@
 import {test,expect} from '@playwright/test'
 import {createServer} from 'vite'
-import {mkdir,writeFile} from 'node:fs/promises'
+import {mkdir,writeFile,readFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
 
 test('浏览器将混合纸型拆成两个独立 PDF，逐件重复页且下载名不冲突',async({page})=>{
@@ -21,8 +21,8 @@ test('浏览器将混合纸型拆成两个独立 PDF，逐件重复页且下载�
    const {prepareIosLabelPdfs}=await import('/src/print/ios-label-print.ts')
    const entries=[
     {paper:{width:40,height:30},label:{code:'90000000002001',model:'iPhone 15',part:'屏幕',grade:'A',price:'¥480'}},
-    {paper:{width:40,height:40},label:{code:'RX-2009',model:'iPhone 14',part:'整机',grade:'',price:'',wholeDevice:{serial:'DEMOONLY2026',capacity:'128GB',color:'蓝色',conditionMark:'A',idLocked:false}}},
-    {paper:{width:40,height:30},label:{code:'90000000002002',model:'iPhone 15',part:'后置摄像头',grade:'B',price:'¥215'}},
+    {paper:{width:40,height:40},label:{code:'RX-2009',model:'../特殊:/\\机型?*',part:'整机',grade:'',price:'',wholeDevice:{serial:'DEMOONLY2026',capacity:'128GB',color:'蓝色',conditionMark:'A',idLocked:false}}},
+    {paper:{width:40,height:30},label:{code:'90000000002002',model:'Pixel 8',part:'后置摄像头',grade:'B',price:'¥215'}},
    ]
    return Promise.all([0,1].map(async()=>Promise.all(prepareIosLabelPdfs(entries,2).map(async ({file,paper,pages})=>({
     name:file.name,type:file.type,pages,paper,data:Array.from(new Uint8Array(await file.arrayBuffer()))
@@ -36,7 +36,10 @@ test('浏览器将混合纸型拆成两个独立 PDF，逐件重复页且下载�
    expect(new Set(files.map(x=>Buffer.from(x.data).toString('base64'))).size).toBe(2)
    for(const {type,name,paper,pages,data} of files){
     expect(type).toBe('application/pdf')
-    expect(name).toMatch(new RegExp('^DP26-40x'+paper.height+'mm-[0-9-]+-[a-f0-9]{16}-[0-9]{2}\\.pdf$'))
+    expect(name).toMatch(paper.height===30
+     ? /^iPhone 15等2款-\d{8}-\d{6}-[a-f0-9]{8}-1\.pdf$/
+     : /^特殊---机型-\d{8}-\d{6}-[a-f0-9]{8}-2\.pdf$/)
+    expect(name).not.toMatch(/[<>:"/\\|?*]/)
     const bytes=Buffer.from(data), text=bytes.toString('latin1')
     expect(text.startsWith('%PDF-1.4')).toBe(true)
     expect(text).toContain('/Type /Pages /Count '+pages+' /Kids')
@@ -57,3 +60,104 @@ test('浏览器将混合纸型拆成两个独立 PDF，逐件重复页且下载�
   }
  }finally{await server.close()}
 })
+
+// The mixed hook request is synthetic: real workbench scopes do not mix whole devices and parts.
+for (const mode of ['native','without-worker','blocked']) {
+ test('微打 PDF 一触行为：'+mode,async({page,context})=>{
+  const worker=await readFile('demo/label-pdf-native-worker.js','utf8')
+  const html='<!doctype html><div id="root"></div><script type="module" src="/hook-fixture.js"></script>'
+  const fixture=`
+    import React from 'react';
+    import {createRoot} from 'react-dom/client';
+    import {App} from 'antd';
+    import {useLabelPrint} from '/src/print/label-print.tsx';
+    const h=React.createElement;
+    function Fixture(){
+      const job=useLabelPrint(true,false,new URL('/assets/label-pdf-native-worker.js',location.href).href);
+      const labels=[{code:'90000000002001',model:'iPhone 15',part:'屏幕',grade:'A',price:'¥480'},
+      {code:'RX-2009',model:'iPhone 14',part:'整机',price:'',grade:'',wholeDevice:{serial:'DEMOONLY2026'} }];
+      React.useEffect(()=>{if(job.method!=='ios')job.changeMethod('ios')},[job.method]);
+      return h('main',null,h('button',{id:'print',disabled:job.method!=='ios',onClick:()=>void job.open(labels)},'打开'),
+      h('output',null,job.pdfOptions?.reason),
+      job.pdfOptions?.files.map(pdf=>h('div',{key:pdf.file.name,'data-paper':pdf.paper.height},
+       h('span',null,pdf.file.name),
+       h('button',{onClick:()=>void job.openPdfAgain(pdf)},'单开'),
+       h('button',{onClick:()=>job.savePdf(pdf)},'保存'))))
+    }
+    createRoot(document.getElementById('root')).render(h(App,null,h(Fixture)));
+  `
+  const plugin={name:'isolated-hook-fixture',
+   resolveId(id){if(id==='/hook-fixture.js')return id},
+   load(id){if(id==='/hook-fixture.js')return fixture},
+   configureServer(server){server.middlewares.use((req,res,next)=>{
+    if(req.url==='/assets/label-pdf-native-worker.js'){res.setHeader('Content-Type','text/javascript');res.end(worker)}
+    else next()
+   })}
+  }
+  const server=await createServer({configFile:false,plugins:[plugin],optimizeDeps:{include:['react','react-dom/client','antd']},server:{host:'127.0.0.1',port:0,hmr:false},logLevel:'error'})
+  await server.listen()
+  try {
+   const origin='http://127.0.0.1:'+server.httpServer.address().port
+   const unexpected=[], namedResponses=[]
+   context.on('response',r=>{if(r.url().includes('/assets/_local-label-pdf/'))namedResponses.push(r)})
+   await page.addInitScript(({mode})=>{
+    Object.defineProperty(navigator,'userAgent',{value:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)'});
+    Object.defineProperty(navigator,'share',{value:undefined});
+    if(mode==='without-worker')Object.defineProperty(navigator,'serviceWorker',{value:undefined});
+    window.openedPdfTabs=[];
+    window.pdfBlobs=[];
+    if(mode==='blocked')window.open=()=>null;
+    else{
+      const open=window.open.bind(window)
+      window.open=(...args)=>{const tab=open(...args);if(tab)window.openedPdfTabs.push(tab);return tab};
+    }
+    const create=URL.createObjectURL.bind(URL);
+    URL.createObjectURL=value=>{const url=create(value);if(value.type==='application/pdf')window.pdfBlobs.push({url,name:value.name});return url};
+   },{mode})
+   await context.route('**/*',route=>{
+    const url=new URL(route.request().url())
+    if(url.protocol==='blob:')return route.continue()
+    if(url.origin!==origin){unexpected.push(url.href);return route.abort()}
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:html})
+    return route.continue()
+   })
+   await page.goto(origin)
+   const print=page.locator('#print')
+   await expect(print).toBeEnabled()
+   if(mode==='blocked'){
+    await print.click();await expect(page.locator('output')).toHaveText('blocked')
+    expect(await page.evaluate(()=>window.openedPdfTabs.length)).toBe(0)
+   }else{
+    const first=context.waitForEvent('page');await print.click()
+    const pdf=await first
+    await expect(page.locator('output')).toHaveText(mode==='native'?'more':'fallback')
+    if(mode==='native'){
+     await expect.poll(()=>namedResponses[0]?.url()).toMatch(/\/assets\/_local-label-pdf\/[^/]+\/iPhone%2015-.*\.pdf$/)
+     expect(namedResponses[0].status()).toBe(200)
+     expect((await namedResponses[0].allHeaders())['content-type']).toBe('application/pdf')
+     await expect(page.locator('[data-paper="30"]')).toHaveCount(0)
+    }else{
+     await expect.poll(()=>page.evaluate(()=>window.pdfBlobs[0]?.url)).toMatch(/^blob:/)
+     const signature=await page.evaluate(async()=> (await (await fetch(window.pdfBlobs[0].url)).text()).slice(0,8))
+     expect(signature).toBe('%PDF-1.4')
+    }
+    expect(await page.evaluate(()=>window.openedPdfTabs.length)).toBe(1)
+    const second=context.waitForEvent('page');await page.locator('[data-paper="40"]').getByRole('button',{name:'单开'}).click()
+    const whole=await second
+    if(mode==='native'){
+     await expect.poll(()=>namedResponses[1]?.url()).toMatch(/\/assets\/_local-label-pdf\/[^/]+\/iPhone%2014-.*\.pdf$/)
+     expect(namedResponses[1].status()).toBe(200)
+     expect((await namedResponses[1].allHeaders())['content-type']).toBe('application/pdf')
+    }
+    else await expect.poll(()=>page.evaluate(()=>window.pdfBlobs[1]?.name)).toMatch(/^iPhone 14-.*\.pdf$/)
+    expect(await page.evaluate(()=>window.openedPdfTabs.length)).toBe(2)
+   }
+   const waitDownload=page.waitForEvent('download')
+   await page.locator('[data-paper="40"]').getByRole('button',{name:'保存'}).click()
+   const download=await waitDownload
+   expect(download.suggestedFilename()).toMatch(/^iPhone 14-\d{8}-\d{6}-[a-f0-9]{8}-2\.pdf$/)
+   expect((await readFile(await download.path())).subarray(0,8).toString()).toBe('%PDF-1.4')
+   expect(unexpected).toEqual([])
+  }finally{await server.close()}
+ })
+}

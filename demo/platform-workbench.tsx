@@ -1,3 +1,4 @@
+import { nativeLabelPdfWorker } from './label-pdf-worker-url'
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Spin } from 'antd'
 import { createLabelHttpClient, LabelHttpError, LabelPrintFeature, type LabelScope } from '../src'
@@ -149,7 +150,7 @@ export function PlatformWorkbench({ scope }: { scope: LabelScope }) {
       action={<Button onClick={() => setAttempt(value => value + 1)}>重试连接</Button>} /></div>}
     {loading && <Spin aria-label="正在确认统一平台会话" />}
     {!loading && !loginRequired && accountId !== undefined && !anotherAccountPending &&
-      <LabelPrintFeature key={accountId} api={api} scope={scope} paginated
+      <LabelPrintFeature nativePdfWorker={nativeLabelPdfWorker} key={accountId} api={api} scope={scope} paginated
         formatPrice={price => price == null ? '' : '¥' + priceFormat.format(price)}
         onSearchChange={updateSearch} pendingStorageKey={pendingKey} />}
   </main>

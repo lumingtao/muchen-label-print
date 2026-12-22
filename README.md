@@ -19,7 +19,7 @@ npm ci && npm run demo
 - 已有码示例用 `/?orderId=BATCH-01` 查一批，用 `/?unitId=sample-1` 查一件。点击列表中的名称或单件码切换预览。设置纸宽纸高和每件份数后，可用行内「打印」直接打印一件，或勾选若干件批量打印或导出。
 - 蓝牙返回成功的件和已交给系统打印窗口的件会自动登记为「已提交打印」。遇到持续的登记故障时，通过「重试登记」发送原请求。核对纸面后可从原行补打。
 - 「草稿打印」使用 `DRAFT-01`，先勾选项目分配码，再在同页打印。已有码与草稿各自查询和登记。分配结果、打印流水和请求回执存入 SQLite。
-- 无打印机时，可选择系统打印并保存为 PDF，或下载微打 Excel。
+- 无打印机时，可选择系统打印并保存为 PDF，或下载微打 Excel。iOS 也可直接打开标签 PDF。
 
 默认纸张为 40 × 30 mm，纸宽 30–54 mm、纸高 20–100 mm，每件 1–9 份。预览、系统打印、DP26 蓝牙和 iOS 分享共用标签布局及 Code 128 算法。打印登记按每件每次提交计数，多份仍计一次。
 
@@ -51,7 +51,7 @@ export function OrderLabels({ orderId }: { orderId: string }) {
 
 如宿主已有打印弹窗，可使用 `LabelPrintPanel`、`BatchLabelPrintDrawer`、`useLabelPrint` 或 `UnitLabel`。运行时需在浏览器中挂载。`createLabelHttpClient` 默认访问同源的 `/api/label-print` 并携带同源 Cookie。自定义前缀用 `base`，令牌等请求头用 `headers` 回调。跨源部署需要宿主配置 CORS，默认客户端只携带同源 Cookie。也可自行实现 `LabelPrintApi`，提供 `list(scope)` 和 `confirm(request)`。此处 `confirm` 是工作台自动调用的登记接口。
 
-草稿先用 `listDraft` 查询候选项目，再用 `allocateDraft` 分配单件码。工作台的 `list` 返回已有单件码的草稿项目，`confirm` 接到 `confirmDraft`。完整示例见 [demo/app.tsx](demo/app.tsx)。自建界面使用 `useLabelPrint().open(labels)` 时，返回的码可用于自动登记，微打分享返回空数组。
+草稿先用 `listDraft` 查询候选项目，再用 `allocateDraft` 分配单件码。工作台的 `list` 返回已有单件码的草稿项目，`confirm` 接到 `confirmDraft`。完整示例见 [demo/app.tsx](demo/app.tsx)。自建界面使用 `useLabelPrint().open(labels)` 时，返回的码可用于自动登记，打开微打 PDF 返回空数组，不作为打印回执。
 
 ### 独立部署和权限
 
@@ -71,7 +71,7 @@ export function OrderLabels({ orderId }: { orderId: string }) {
 | --- | --- |
 | DP26 网页蓝牙 | 优先用支持 Web Bluetooth 的桌面或 Android Chrome，在受信任 HTTPS 或本机回环地址点击「连接 DP26」。设备已授权时，支持 `getDevices()` 的浏览器可尝试重连。失败后手动重选。 |
 | 系统打印 | 先安装打印机驱动和纸型。允许弹出窗口，选 DP26 队列，比例 100%，关闭页眉页脚，使用与预览相同的纸型。 |
-| iOS 微打 | 在支持文件分享的 iPhone 或 iPad Safari 中勾选一件，点「分享到微打」，在分享菜单选择微打。份数和纸张在微打内设置。 |
+| iOS 微打 | 在工作台选择「iOS 微打 PDF」，点行内「打印／补打」或底部打印按钮，直接在新标签页打开 PDF。用浏览器 PDF 页的分享菜单尝试选「微打」，再到微打首页点「打印 PDF」并选择文件。PDF 已逐页包含份数；在微打核对纸型，份数填 1。 |
 | 微打 Excel | 可批量下载。在微打开表后将 Code 128 绑定到「物料码」列，按实际纸卷配置版面。单件码为文本，可保留前导零。Excel 文件只包含字段，份数和纸型在微打里设置。 |
 | Bluefy | 在 iOS 中用「用 Bluefy 打印」打开同一个工作台地址，再选择支持的蓝牙设备。Bluefy 的授权和登录视其浏览器会话而定。 |
 
@@ -91,7 +91,7 @@ export function OrderLabels({ orderId }: { orderId: string }) {
 ### 已知限制
 
 - 单次列表和登记最多 50 件，可按批次、单件或搜索缩小范围。API 兼容 6–14 位数字单件码。
-- 「已提交打印」表示设备接受发送或浏览器已调用系统打印。浏览器无法识别系统打印对话框里取消、实际出纸或微打 App 的结果。iOS 分享和 Excel 下载仅传递标签文件，列表状态维持原值。
+- 「已提交打印」表示设备接受发送或浏览器已调用系统打印。浏览器无法识别系统打印对话框里取消、实际出纸或微打 App 的结果。打开、保存或分享 PDF 以及 Excel 下载仅传递标签文件，列表状态维持原值。
 - 已授权 DP26 重连沿用固定版本 SDK 的设备缓存行为，升级 SDK 后需复验。系统驱动和微打模板的物理尺寸仍由设备端设置。
 
 ## 检验与发布
@@ -108,3 +108,9 @@ API 测试覆盖状态、权限、码快照、事务、并发重试、重启后�
 源码以 [MIT](LICENSE) 发布。npm 清单保留 `private: true`，可用 `npm pack` 生成供内部接入的包。公开仓库提供源码和依赖锁文件。设备 SDK、构建产物及实机验收说明见 [许可证与发布说明](docs/release.md)。
 
 实验分支接入说明：[标签打印活动实验](docs/print-activity-experiment.md)。
+
+### iOS PDF 文档打开
+
+- 具名 PDF 在本机浏览器的工作台 `assets/` 子范围内提供；两条独立工作台别名分别注册，确保静态发布包带上 Vite 生成的 worker 资产。原 JS/CSS 和 API 路径不由它代理。PDF 不上传，随机访问路径只在当前浏览器内存短期有效（最长 5 分钟，内存被回收可更早失效），不能当永久可分享链接。
+- 浏览器不支持具名本机文档时，仍尝试在新标签页打开真实 PDF，原工作台提供按机型和时间命名的「保存 PDF」。若阻止弹出新标签页，原工作台可以重试或保存 PDF。在 Safari 找不到微打时，可保存至「文件」，再由微打导入；浏览器不替用户选择 App，也不能确认实体出纸。
+- 一次点击只开一份；如遇多纸型，第一份直接打开，其余在原工作台按纸型分别打开或保存。已选本次份数计入 PDF 页数。

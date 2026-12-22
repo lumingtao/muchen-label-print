@@ -202,7 +202,8 @@ test('row preview and direct print keep the batch selection independent', async 
   await captureSystemPrint(page)
   await page.setViewportSize({ width: 360, height: 760 })
   await page.goto(demo)
-  await mark(page, second).uncheck()
+  await mark(page, first).check()
+  await mark(page, third).check()
   const preview = row(page, second).getByRole('button', { name: '预览 电源组件 ' + second })
   await preview.focus()
   await preview.press('Enter')
@@ -234,6 +235,7 @@ test('mobile viewport exports textual codes and automatically records draft prin
   await page.getByRole('button', { name: '分配单件码' }).click()
   await expect(page.locator('.xRow')).toHaveCount(1)
   const code = await page.locator('.xRow code').textContent()
+  await mark(page, code).check()
   await openSettings(page)
   const downloadReady = page.waitForEvent('download')
   await page.getByRole('button', { name: '导出微打 Excel' }).click()
@@ -291,7 +293,6 @@ test('Bluetooth interruption records accepted items and leaves the remaining ite
     `,
   }))
   await page.goto(demo)
-  await emptySelection(page)
   await mark(page, first).check()
   await mark(page, second).check()
   await mark(page, third).check()
@@ -316,7 +317,6 @@ test('Bluetooth interruption records accepted items and leaves the remaining ite
   await closeSettings(page)
 })
 
-const pdfDialog = page => page.getByRole('dialog', {name:'微打 PDF', exact:true})
 const mediaBox = (w,h) => '/MediaBox [0 0 ' + (w*72/25.4).toFixed(9) + ' ' + (h*72/25.4).toFixed(9) + ']'
 function pdfImage(bytes) {
   const buffer = Buffer.from(bytes)
@@ -331,105 +331,105 @@ function pdfImage(bytes) {
   }}
 }
 
-test('iOS prepares a multipage PDF before the share click; cancel or fallback never registers', async ({ page, demo }) => {
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'userAgent', { value: 'iPhone' })
-    Object.defineProperty(navigator, 'bluetooth', { value: undefined })
-    Object.defineProperty(navigator, 'canShare', { value: ({ files }) => files.length === 1 && files[0].type === 'application/pdf' })
-    window.shareAttempts = []
-    window.mockShare = 'cancel'
-    Object.defineProperty(navigator, 'share', { value: async ({ files }) => {
-      const [file] = files
-      const active = navigator.userActivation.isActive
-      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()))
-      window.shareAttempts.push({ name: file.name, type: file.type, active, bytes })
-      if (window.mockShare === 'cancel') throw new DOMException('User canceled','AbortError')
-      if (window.mockShare === 'fail') throw new DOMException('Try a different path','NotAllowedError')
-    } })
+async function mockIOS(page, canvas = false) {
+  await page.addInitScript(canvas => {
+    Object.defineProperty(navigator, 'userAgent', {value:'iPhone'})
+    Object.defineProperty(navigator, 'bluetooth', {value:undefined})
+    window.sharedCalls = 0
+    Object.defineProperty(navigator, 'canShare', {value:()=>false})
+    Object.defineProperty(navigator, 'share', {value:()=>{window.sharedCalls++}})
+    window.labelOpens = []
+    window.labelPdfFiles = []
+    const post = ServiceWorker.prototype.postMessage
+    ServiceWorker.prototype.postMessage = function (value,...args) {
+      if (value?.type === 'muchen:native-label-pdf') {
+        window.labelPdfFiles.push({id:value.id, file:value.file})
+      }
+      return post.call(this,value,...args)
+    }
+    const open=window.open.bind(window)
+    window.open=(url,...args)=>{ window.labelOpens.push({ url:String(url), active:navigator.userActivation.isActive }); return open(url,...args) }
+    if (canvas) {
+      window.drawnText=[]
+      const fill=CanvasRenderingContext2D.prototype.fillText
+      CanvasRenderingContext2D.prototype.fillText=function(text,...args){
+        window.drawnText.push(text); return fill.call(this,text,...args)
+      }
+    }
+  }, canvas)
+}
+const localLabelPdf = /\/assets\/_local-label-pdf\/[^/]+\/[^/]+\.pdf$/
+async function openNativePDF(page, click) {
+  const opens=await page.evaluate(()=>window.labelOpens.length)
+  const response=page.context().waitForEvent('response',{predicate:r=>localLabelPdf.test(new URL(r.url()).pathname)})
+  await click()
+  const result=await response
+  expect(await page.evaluate(()=>window.labelOpens.slice(-1))).toEqual([{url:'about:blank',active:true}])
+  expect(await page.evaluate(()=>window.labelOpens.length)).toBe(opens+1)
+  expect(result.request().isNavigationRequest()).toBe(true)
+  expect(result.status()).toBe(200)
+  const basename=decodeURIComponent(new URL(result.url()).pathname.split('/').at(-1))
+  expect(basename).toMatch(/^.+-\d{8}-\d{6}-[a-f0-9]{8}(?:-\d+)?\.pdf$/i)
+  expect(result.headers()['content-type']).toContain('application/pdf')
+  expect(result.headers()['cache-control']).toContain('no-store')
+  expect(result.headers()['content-disposition']).toMatch(/^inline\b/i)
+  const bytes=await result.body().catch(async()=>{
+    // Chromium PDF viewer can discard the response buffer after committing navigation.
+    // This is the same File consumed by the real intercepted navigation, linked by URL ID.
+    const id=new URL(result.url()).pathname.split('/').at(-2)
+    return Buffer.from(await page.evaluate(async id=>{
+      const file=window.labelPdfFiles.find(entry=>entry.id===id)?.file
+      if(!file) throw new Error('Could not match real PDF navigation to its registered File')
+      return Array.from(new Uint8Array(await file.arrayBuffer()))
+    },id))
   })
-  let registrations = 0
-  let automaticDownloads = 0
-  page.on('download',()=>automaticDownloads++)
-  await page.route('**/api/label-print/confirm', route => { registrations++; return route.abort() })
+  expect(bytes.subarray(0,8).toString()).toBe('%PDF-1.4')
+  await expect(page.getByRole('dialog',{name:/微打 PDF|确认打印/})).toHaveCount(0)
+  expect(await page.evaluate(()=>window.sharedCalls)).toBe(0)
+  return { bytes, url:result.url() }
+}
+
+test('iOS current order opens real PDF on one batch tap and does not register', async ({page,demo})=>{
+  await mockIOS(page)
+  let registrations=0
+  await page.route('**/api/label-print/confirm',route=>{registrations++;return route.abort()})
   await page.setViewportSize({width:390,height:844})
-  await page.goto(demo + '/?orderId=BATCH-01')
-  await openSettings(page)
-  await expect(page.getByRole('link', { name: '用 Bluefy 打印' })).toHaveAttribute('href', /^bluefy:\/\/open/)
-  await closeSettings(page)
+  await page.goto(demo+'/?orderId=BATCH-01')
+  await expect(mark(page,first)).toBeChecked()
   await emptySelection(page)
+  await expect(mark(page,first)).not.toBeChecked()
+  await openSettings(page)
+  await expect(page.getByRole('link',{name:'用 Bluefy 打印'})).toHaveAttribute('href',/^bluefy:\/\/open/)
+  await settingsDialog(page).getByRole('button',{name:'刷新标签',exact:true}).click()
+  await expect(mark(page,first)).not.toBeChecked()
   await mark(page,first).check()
   await mark(page,second).check()
   await page.getByRole('button',{name:'增加份数'}).click()
-  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390)
-  await batchButton(page).click()
-  await approveOutput(page)
-  const dlg = pdfDialog(page)
-  await expect(dlg).toContainText('40 × 30 mm · 4 张')
-  await expect(dlg.getByText('下一步',{exact:false}).first()).toBeVisible()
-  expect(await page.evaluate(()=>window.shareAttempts.length)).toBe(0)
-  const share = dlg.getByRole('button',{name:'分享至微打'})
-  await share.click()
-  await expect(share).toBeEnabled()
-  expect(await page.evaluate(()=>window.shareAttempts.length)).toBe(1)
-  await expect(dlg.getByRole('alert')).toHaveCount(0)
-  expect(automaticDownloads).toBe(0)
-  await page.evaluate(()=>{window.mockShare='fail'})
-  await share.click()
-  await expect(dlg.getByRole('alert')).toContainText('未能分享此 PDF')
-  const downloading = page.waitForEvent('download')
-  await dlg.getByRole('button',{name:'下载 PDF'}).click()
-  const download = await downloading
-  const bytes = await readFile(await download.path())
-  const [cancel,failed] = await page.evaluate(()=>window.shareAttempts)
-  expect(cancel).toEqual(failed)
-  expect(failed).toMatchObject({name:expect.stringMatching(/^DP26-40x30mm-.+-01\.pdf$/),type:'application/pdf',active:true})
-  expect(download.suggestedFilename()).toBe(failed.name)
-  expect(bytes).toEqual(Buffer.from(failed.bytes))
+  const output=await openNativePDF(page,()=>batchButton(page).click())
+  const bytes=output.bytes
   expect(bytes.toString('latin1')).toContain(mediaBox(40,30))
   expect(bytes.toString('latin1')).toContain('/Count 4 ')
   expect((bytes.toString('latin1').match(/\/Subtype \/Image/g)??[])).toHaveLength(2)
-  const raster = pdfImage(bytes)
-  expect(decode(raster.crop(0,128,320,92))).toBe(first)
-  if(process.env.LABEL_PDF_EVIDENCE)await writeFile(process.env.LABEL_PDF_EVIDENCE + '/parts.pdf',bytes)
-  await page.evaluate(()=>{window.mockShare='ok'})
-  await share.click()
-  await expect(page.getByText('已交给系统分享菜单，未登记打印。',{exact:true})).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(dlg).toBeHidden()
-  await row(page,first).locator('.xPrintOne').click()
-  await approveOutput(page)
-  await expect(dlg).toContainText('40 × 30 mm · 2 张')
-  expect(await dlg.locator('.ll-pdf-filename').innerText()).not.toBe(failed.name)
-  await page.keyboard.press('Escape')
-  await expect(dlg).toBeHidden()
-  expect(automaticDownloads).toBe(1)
+  expect(decode(pdfImage(bytes).crop(0,128,320,92))).toBe(first)
+  if(process.env.LABEL_PDF_EVIDENCE) await writeFile(process.env.LABEL_PDF_EVIDENCE+'/parts.pdf',bytes)
+  const reprint=await openNativePDF(page,()=>row(page,first).locator('.xPrintOne').click())
+  expect(reprint.url).not.toBe(output.url)
+  expect(reprint.bytes.toString('latin1')).toContain('/Count 2 ')
   expect(registrations).toBe(0)
-  await expect(mark(page,first)).toBeChecked()
-  await expect(mark(page,second)).toBeChecked()
-  await expect(row(page,first).getByText('已提交打印',{exact:true})).toHaveCount(0)
 })
 
-for (const available of [false,true]) test(available ? 'iOS with non-PDF Web Share offers download only' : 'iOS without Web Share still downloads label PDF',async({page,demo})=>{
-  await page.addInitScript((available)=>{
-    Object.defineProperty(navigator,'userAgent',{value:'iPhone'})
-    Object.defineProperty(navigator,'bluetooth',{value:undefined})
-    Object.defineProperty(navigator,'canShare',{value:available?()=>false:undefined})
-    Object.defineProperty(navigator,'share',{value:available?()=>{throw new Error('must not share an unsupported file')}:undefined})
-  },available)
+test('iOS exact previously printed item is checked; global list starts unchecked',async({page,demo})=>{
+  await mockIOS(page)
   let registrations=0
   await page.route('**/api/label-print/confirm',route=>{registrations++;return route.abort()})
-  await page.setViewportSize({width:320,height:844})
+  await page.route('**/api/label-print/jobs?**',route=>route.fulfill({json:{items:[
+    {id:'sample-1',code:first,model:'iPhone 15',part:'显示组件',grade:'A级',price:20,prints:3,status:'在库'}
+  ]}}))
   await page.goto(demo+'/?unitId=sample-1')
-  await batchButton(page).click()
-  await approveOutput(page)
-  const dlg=pdfDialog(page)
-  await expect(dlg).toContainText('不能直接分享 PDF')
-  await expect(dlg.getByRole('button',{name:'分享至微打'})).toHaveCount(0)
-  const ready=page.waitForEvent('download')
-  await dlg.getByRole('button',{name:'下载 PDF'}).click()
-  const out=await ready
-  expect(out.suggestedFilename()).toMatch(/\.pdf$/)
-  expect((await readFile(await out.path())).subarray(0,8).toString()).toBe('%PDF-1.4')
+  await expect(mark(page,first)).toBeChecked()
+  await openNativePDF(page,()=>batchButton(page).click())
+  await page.goto(demo+'/')
+  await expect(mark(page,first)).not.toBeChecked()
   expect(registrations).toBe(0)
 })
 
@@ -560,28 +560,9 @@ for (const [identifierName, wholeIdentifier, expectedIdentifier] of [
   ['IMEI', {imei:'123456789012345',serial:null}, '123456789012345'],
   ['serial', {imei:null,serial:'QATESTRA10'}, 'QATESTRA10'],
   ['numeric serial', {imei:null,serial:'8462751930'}, '8462751930'],
-]) test('whole-device PDF share retains the registered ' + identifierName + ' and lock state', async ({ page, demo }) => {
+]) test('whole-device native PDF retains the registered ' + identifierName + ' and lock state', async ({ page, demo }) => {
   const id = 'RX-1002'
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'userAgent', { value: 'iPhone' })
-    Object.defineProperty(navigator, 'bluetooth', { value: undefined })
-    Object.defineProperty(navigator, 'canShare', { value: () => true })
-    localStorage.setItem('muchen-label-print.dp26.paper-whole-device', JSON.stringify({width:40,height:30}))
-    window.drawnText = []; window.ink = []
-    const rect = CanvasRenderingContext2D.prototype.fillRect
-    CanvasRenderingContext2D.prototype.fillRect = function (x, ...params) {
-      if (this.fillStyle === '#000000') window.ink.push(x)
-      return rect.call(this, x, ...params)
-    }
-    const fill = CanvasRenderingContext2D.prototype.fillText
-    CanvasRenderingContext2D.prototype.fillText = function (text, ...params) {
-      window.drawnText.push(text); if (text === 'RX-1002') window.rxX = params[0]; return fill.call(this, text, ...params)
-    }
-    Object.defineProperty(navigator, 'share', { value: async ({ files }) => {
-      const [file] = files
-      window.shared = { name: file.name, type: file.type, text: window.drawnText, bytes:Array.from(new Uint8Array(await file.arrayBuffer())) }
-    } })
-  })
+  await mockIOS(page,true)
   await page.route('**/api/session', route => route.fulfill({ json: { user: { id: 17, username: 'label-test' } } }))
   await page.route('**/api/label-print/jobs?**', route => route.fulfill({ json: { items: [
     { kind: 'device', id, code: id, model: 'iPhone 15 Pro', spec: '128 GB · 黑色', capacity: '128 GB', color: '黑色', conditionMark: '小花',
@@ -591,17 +572,8 @@ for (const [identifierName, wholeIdentifier, expectedIdentifier] of [
   await page.route('**/api/label-print/confirm', route => { registrations++; return route.abort() })
   await page.goto(demo + '/?source=parts&intakeId=' + id)
   await expect(page.locator('.label-preview .label-imei')).toHaveText(expectedIdentifier)
-  await batchButton(page).click()
-  await approveOutput(page)
-  const dlg = pdfDialog(page)
-  await expect(dlg).toContainText('40 × 40 mm · 1 张')
-  await dlg.getByRole('button',{name:'分享至微打'}).click()
-  await expect.poll(() => page.evaluate(() => window.shared)).toMatchObject({
-    name: expect.stringMatching(/^DP26-40x40mm-.+\.pdf$/), type:'application/pdf',
-    text: expect.arrayContaining(['128 GB', '黑色', '小花', expectedIdentifier, 'ID:开启']),
-  })
-  const symbol = await page.evaluate(() => window.shared)
-  const bytes = Buffer.from(symbol.bytes)
+  const {bytes}=await openNativePDF(page,()=>batchButton(page).click())
+  expect(await page.evaluate(()=>window.drawnText)).toEqual(expect.arrayContaining(['128 GB','黑色','小花',expectedIdentifier,'ID:开启']))
   expect(bytes.toString('latin1')).toContain(mediaBox(40,40))
   const raster = pdfImage(bytes)
   expect([raster.width,raster.height]).toEqual([320,320])
@@ -717,7 +689,7 @@ test.describe('opt-in label activity', () => {
 })
 
 test('unified host keeps authenticated pagination, search and output selection within actual scope', async ({ page, demo }) => {
-  await captureSystemPrint(page)
+  await mockIOS(page)
   const jobs = [], receipts = []
   const front = [
     {id:'u1',code:first,model:'测试机型',part:'屏幕',grade:'A',price:0,prints:0,status:'在库'},
@@ -748,6 +720,9 @@ test('unified host keeps authenticated pagination, search and output selection w
   await expect(row(page,first)).toContainText('¥0.00')
   await expect(page.locator('.xTabs [aria-current=true]')).toHaveText('全部配件')
   await expect(page.locator('.xTabs button')).toHaveCount(0)
+  await expect(mark(page,first)).not.toBeChecked()
+  await mark(page,first).check()
+  await mark(page,first).uncheck()
   await page.getByRole('button',{name:'下一页',exact:true}).click()
   await expect(row(page,third)).toBeVisible()
   await expect(row(page,first)).toHaveCount(0)
@@ -756,5 +731,9 @@ test('unified host keeps authenticated pagination, search and output selection w
   await expect(row(page,third)).toHaveCount(0)
   expect(jobs.some(q=>q.page==='2')).toBeTruthy()
   expect(jobs.at(-1)).toEqual({q:first,page:'1'})
+  await expect(mark(page,first)).not.toBeChecked()
+  await mark(page,first).check()
+  const {bytes}=await openNativePDF(page,()=>batchButton(page).click())
+  expect(decode(pdfImage(bytes).crop(0,128,320,92))).toBe(first)
   expect(receipts).toEqual([])
 })
