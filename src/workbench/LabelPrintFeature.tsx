@@ -327,7 +327,11 @@ function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = 
       <button className="xSettings" type="button" disabled={working} onClick={() => setSettings(true)} aria-label="打印设置">
         <WorkbenchIcon name="settings" />设置
       </button>
-      {dp26Allowed && !job.bluetooth.device && !settings && !connectPrompt && <button className="xSettings" type="button" onClick={() => setConnectPrompt(true)}>连接 DP26</button>}
+      {dp26Allowed && !job.bluetooth.device && !settings && !connectPrompt && <button className="xSettings" type="button"
+        disabled={!!job.bluetooth.busy}
+        onClick={() => job.bluetooth.ready ? void job.connect() : setConnectPrompt(true)}>
+        {job.bluetooth.busy === 'connect' ? '正在连接 DP26…' : '连接 DP26'}
+      </button>}
       {onClose && <button type="button" disabled={working} onClick={onClose}>返回系统</button>}
     </header>
     <div className="xTabs" aria-label="打印入口，当前范围由原系统决定" role="group">

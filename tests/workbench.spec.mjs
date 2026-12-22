@@ -740,17 +740,18 @@ test('unified host keeps authenticated pagination, search and output selection w
   expect(receipts).toEqual([])
 })
 
-for (const mode of ['parts-host','unmatched-host','platform-fallback','multiple-unremembered','remembered','cancel','unsupported']) test('DP26 workbench connection: '+mode, async ({page,demo})=>{
+for (const mode of ['parts-host','unmatched-host','platform-fallback','multiple-unremembered','remembered','disconnected-top','disconnected-modal','cancel','unsupported']) test('DP26 workbench connection: '+mode, async ({page,demo})=>{
   const receipts=[]
   await page.addInitScript(({mode})=>{
     localStorage.setItem('muchen-label-print.method','bluetooth')
-    if(mode==='remembered')localStorage.setItem('muchen-label-print.dp26.deviceId','fixture-B')
+    if(mode==='remembered'||mode.startsWith('disconnected-'))localStorage.setItem('muchen-label-print.dp26.deviceId','fixture-B')
     localStorage.setItem('ump_user',JSON.stringify({id:73}))
     localStorage.setItem('ump_access_token','mock-local-test-access')
     window.dp26Requests=[];window.dp26Opened=[];window.dp26Output=0
-    const device=id=>({id,name:'DP26 '+id,gatt:{disconnect(){}}})
+    const device=id=>({id,name:'DP26 '+id,gatt:{connected:false,disconnect(){}}})
+    window.dp26TestMode=mode
     Object.defineProperty(navigator,'bluetooth',{value:mode==='unsupported'?undefined:{
-      getDevices:async()=>mode==='remembered'||mode==='multiple-unremembered'?[device('fixture-A'),device('fixture-B')]:
+      getDevices:async()=>mode==='remembered'||mode==='multiple-unremembered'||mode.startsWith('disconnected-')?[device('fixture-A'),device('fixture-B')]:
         localStorage.getItem('dp26-test-grant')?[device('fixture-A'),device('fixture-B')]:[],
       requestDevice:options=>{
         window.dp26Requests.push({active:navigator.userActivation.isActive,stack:window.dp26HostClick===true,options})
@@ -770,7 +771,7 @@ for (const mode of ['parts-host','unmatched-host','platform-fallback','multiple-
         const d=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'DP26'}]})
         cache.set(d.id,d);const item={name:d.name,deviceId:d.id};deviceFound?.([item]);return {statusCode:0,resultInfo:[item]}
       }
-      async openPrinter({deviceId}){window.dp26Opened.push(deviceId);connected=cache.has(deviceId);return {statusCode:connected?0:1}}
+      async openPrinter({deviceId,tryTimes}){window.dp26Opened.push(deviceId);connected=cache.has(deviceId)&&!(window.dp26TestMode.startsWith('disconnected-')&&tryTimes===1);return {statusCode:connected?0:1}}
       async closePrinter(){connected=false;return {statusCode:0}}
       isPrinterOpened(){return connected}
       getPrinterWidthMM(){return 48}
@@ -817,6 +818,21 @@ for (const mode of ['parts-host','unmatched-host','platform-fallback','multiple-
       await expect.poll(()=>page.evaluate(()=>window.dp26Opened)).toEqual(['fixture-B'])
       await expect(page.getByRole('dialog',{name:'连接 DP26'})).toHaveCount(0)
       expect(await page.evaluate(()=>window.dp26Requests)).toEqual([])
+    }else if(mode.startsWith('disconnected-')){
+      const prompt=page.getByRole('dialog',{name:'连接 DP26'})
+      await expect(prompt).toBeVisible()
+      await expect.poll(()=>page.evaluate(()=>window.dp26Opened)).toEqual(['fixture-B'])
+      await expect(prompt.getByRole('button',{name:'连接 DP26'})).toBeEnabled()
+      expect(await page.evaluate(()=>window.dp26Requests)).toEqual([])
+      if(mode==='disconnected-top'){
+        await prompt.getByRole('button',{name:'稍后连接'}).click()
+        await expect(prompt).not.toBeVisible()
+        await page.locator('header').getByRole('button',{name:'连接 DP26'}).click()
+        await expect(prompt).toHaveCount(0)
+      }else await prompt.getByRole('button',{name:'连接 DP26'}).click()
+      expect(await page.evaluate(()=>window.dp26Requests.map(x=>x.active))).toEqual([true])
+      await expect.poll(()=>page.evaluate(()=>window.dp26Opened)).toEqual(['fixture-B','fixture-B'])
+      await expect(prompt).not.toBeVisible()
     }else{
       const prompt=page.getByRole('dialog',{name:'连接 DP26'})
       await expect(prompt).toBeVisible()
