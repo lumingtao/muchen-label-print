@@ -7,7 +7,7 @@ const dist = new URL('../dist/',import.meta.url)
 const pdfPath = '/assets/_local-label-pdf/'
 const part = {id:'p1',code:'100001000001',model:'隔离测试机型 15',part:'屏幕',grade:'A',price:100,prints:1,status:'在库'}
 const device = {kind:'device',id:'RX-509',code:'RX-509',model:'隔离测试机型 15',spec:'128GB',conditionMark:'A',
-  capacity:'128GB',color:'银',serial:'DEMOSERIAL',imei:null,idLocked:false,prints:1,status:'待拆解'}
+  capacity:'128GB',color:'银',country:'国行',serial:'DEMOSERIAL',imei:null,idLocked:false,prints:1,status:'待拆解'}
 
 test('both published asset aliases open native PDF with real inline headers from embedded workbench',async({page,context,browser})=>{
   const network = [], actors = []
@@ -63,6 +63,7 @@ test('both published asset aliases open native PDF with real inline headers from
       const frame = page.frameLocator('iframe')
       const row = frame.locator('.xRow')
       await expect(row.getByRole('checkbox')).toBeChecked()
+      if(host===0){await expect(frame.locator('.label-preview .label-country')).toHaveText('国行');await expect(frame.locator('.label-preview')).not.toContainText('银')}
       if (host === 0) {
         await frame.getByRole('button',{name:'打印设置',exact:true}).click()
         const settings = frame.getByRole('dialog',{name:'打印设置'})

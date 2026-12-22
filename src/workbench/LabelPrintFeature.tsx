@@ -109,7 +109,7 @@ function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = 
         !Object.hasOwn(item, 'imei') || !Object.hasOwn(item, 'idLocked') ||
         (item.imei !== null && (typeof item.imei !== 'string' || !/^\d{15}$/.test(item.imei))) ||
         (item.serial != null && (typeof item.serial !== 'string' || !item.serial.trim() || item.serial.length > 40)) ||
-        [item.capacity, item.color].some(value => value != null && typeof value !== 'string') ||
+        [item.capacity, item.color, item.country].some(value => value != null && typeof value !== 'string') ||
         (item.idLocked !== null && typeof item.idLocked !== 'boolean')))) {
       throw new Error('拆机件管理与整机标签工作台版本不匹配，请同时更新后再打印。')
     }
@@ -141,7 +141,7 @@ function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = 
   const fields = (item: LabelJobItem): LabelFields => ({
     code: item.code, model: item.model, part: itemPart(item), grade: item.kind === 'device' ? item.spec : item.grade,
     price: item.kind === 'device' ? '' : formatPrice(item.price),
-    ...(item.kind === 'device' ? { wholeDevice: { imei: item.imei, serial: item.serial, capacity: item.capacity, color: item.color, idLocked: item.idLocked, conditionMark: item.conditionMark } } : {}),
+    ...(item.kind === 'device' ? { wholeDevice: { imei: item.imei, serial: item.serial, capacity: item.capacity, country: item.country, idLocked: item.idLocked, conditionMark: item.conditionMark } } : {}),
   })
   const labels = chosen.map(fields)
   const preview = items.find(item => item.id === previewId) ?? chosen[0] ?? items[0]

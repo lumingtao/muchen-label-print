@@ -1,6 +1,6 @@
 import { deviceBarcodeFormat, dotsPerMillimeter, type BarcodeFormat } from './label-barcode'
 
-export type LabelFields = { code: string; model: string; part: string; grade: string; price: string; wholeDevice?: { capacity?: string | null; color?: string | null; conditionMark?: string | null; imei?: string | null; serial?: string | null; idLocked?: boolean | null } }
+export type LabelFields = { code: string; model: string; part: string; grade: string; price: string; wholeDevice?: { capacity?: string | null; color?: string | null; country?: string | null; conditionMark?: string | null; imei?: string | null; serial?: string | null; idLocked?: boolean | null } }
 export type LabelSize = { width: number; height: number }
 type LabelRow = { key: string; text: string; x: number; y: number; width: number; height: number; size: number; lines: number }
 type LabelLayout = {
@@ -23,7 +23,7 @@ export function labelLayout({ width, height }: LabelSize, label: LabelFields): L
     const valueWidth = qrX - x - .25
     const row = (key: string, text: string, y: number, rowHeight: number, size: number, lines = 1, rowWidth = content) =>
       ({ key, text, x, y: top + y, width: rowWidth, height: rowHeight, size, lines })
-    const { capacity, color, conditionMark, imei, serial, idLocked } = label.wholeDevice
+    const { capacity, country, conditionMark, imei, serial, idLocked } = label.wholeDevice
     const validImei = typeof imei === 'string' && /^\d{15}$/.test(imei)
     const identifier = validImei ? imei : serial?.trim()
     const barcodeWidth = width - 1
@@ -44,7 +44,7 @@ export function labelLayout({ width, height }: LabelSize, label: LabelFields): L
           row('barcode-note', identifier ? '设备编号无法生成条形码' : '未生成条形码', 14.1, 3.65, 2.1),
         ]),
         detail('capacity',capacity?.trim() || '容量未登记',19.3),
-        detail('color',color?.trim() || '颜色未登记',23.85),
+        detail('country',country?.trim() || '国别未登记',23.85),
         detail('grade',conditionMark?.trim() || '成色未登记',28.65),
         detail('id-lock',idLocked === true ? 'ID:开启' : idLocked === false ? 'ID:关闭' : 'ID:未登记',33.45),
       ],

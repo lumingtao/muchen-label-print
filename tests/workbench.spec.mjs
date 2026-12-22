@@ -369,7 +369,7 @@ async function openNativePDF(page, click) {
   expect(result.request().isNavigationRequest()).toBe(true)
   expect(result.status()).toBe(200)
   const basename=decodeURIComponent(new URL(result.url()).pathname.split('/').at(-1))
-  expect(basename).toMatch(/^.+-\d{8}-\d{6}-[a-f0-9]{8}(?:-\d+)?\.pdf$/i)
+  expect(basename).toMatch(/^.+-\d{4}-\d{6}(?:-[2-9]\d*|-[1-9]\d+)?\.pdf$/i)
   expect(result.headers()['content-type']).toContain('application/pdf')
   expect(result.headers()['cache-control']).toContain('no-store')
   expect(result.headers()['content-disposition']).toMatch(/^inline\b/i)
@@ -468,7 +468,7 @@ test('Parts iframe prints the exact whole device and retries a typed receipt wit
   await page.route('**/api/label-print/jobs?**', route => {
     jobs.push(Object.fromEntries(new URL(route.request().url()).searchParams))
     return route.fulfill({ json: { items: [{ kind: 'device', id, code: id, model: 'iPhone 15 Pro',
-      spec: '256 GB · 原色', capacity: '256 GB', color: '原色', conditionMark: '靓机', imei: '123456789012345', idLocked: false, prints: printed ? 1 : 0, status: '待拆解' }] } })
+      spec: '256 GB · 原色', capacity: '256 GB', color: '原色', country: '国行', conditionMark: '靓机', imei: '123456789012345', idLocked: false, prints: printed ? 1 : 0, status: '待拆解' }] } })
   })
   await page.route('**/api/label-print/confirm', route => {
     attempts.push(route.request().postDataJSON())
@@ -487,7 +487,8 @@ test('Parts iframe prints the exact whole device and retries a typed receipt wit
   await expect(frame.getByLabel('纸高（mm）')).toHaveValue('40')
   await expect(frame.locator('.label-preview .label-model')).toHaveText('iPhone 15 Pro')
   await expect(frame.locator('.label-preview .label-capacity')).toHaveText('256 GB')
-  await expect(frame.locator('.label-preview .label-color')).toHaveText('原色')
+  await expect(frame.locator('.label-preview .label-country')).toHaveText('国行')
+  await expect(frame.locator('.label-preview')).not.toContainText('原色')
   await expect(frame.locator('.label-preview .label-grade')).toHaveText('靓机')
   await expect(frame.locator('.label-preview .label-imei')).toHaveText('123456789012345')
   await expect(frame.locator('.label-preview .label-id-lock')).toHaveText('ID:关闭')
@@ -565,7 +566,7 @@ for (const [identifierName, wholeIdentifier, expectedIdentifier] of [
   await mockIOS(page,true)
   await page.route('**/api/session', route => route.fulfill({ json: { user: { id: 17, username: 'label-test' } } }))
   await page.route('**/api/label-print/jobs?**', route => route.fulfill({ json: { items: [
-    { kind: 'device', id, code: id, model: 'iPhone 15 Pro', spec: '128 GB · 黑色', capacity: '128 GB', color: '黑色', conditionMark: '小花',
+    { kind: 'device', id, code: id, model: 'iPhone 15 Pro', spec: '128 GB · 黑色', capacity: '128 GB', color: '黑色', country: '美版', conditionMark: '小花',
       ...wholeIdentifier, idLocked: true, prints: 0, status: '待拆解' },
   ] } }))
   let registrations = 0
@@ -573,7 +574,8 @@ for (const [identifierName, wholeIdentifier, expectedIdentifier] of [
   await page.goto(demo + '/?source=parts&intakeId=' + id)
   await expect(page.locator('.label-preview .label-imei')).toHaveText(expectedIdentifier)
   const {bytes}=await openNativePDF(page,()=>batchButton(page).click())
-  expect(await page.evaluate(()=>window.drawnText)).toEqual(expect.arrayContaining(['128 GB','黑色','小花',expectedIdentifier,'ID:开启']))
+  expect(await page.evaluate(()=>window.drawnText)).toEqual(expect.arrayContaining(['128 GB','美版','小花',expectedIdentifier,'ID:开启']))
+  expect(await page.evaluate(()=>window.drawnText)).not.toContain('黑色')
   expect(bytes.toString('latin1')).toContain(mediaBox(40,40))
   const raster = pdfImage(bytes)
   expect([raster.width,raster.height]).toEqual([320,320])
@@ -642,7 +644,7 @@ for (const [mode,serial,printable] of [
   await expect(page.getByText('已提交打印', { exact: true })).toBeVisible()
   const result = await page.evaluate(() => ({rows:window.dp26Rows,graphics:window.dp26Graphics,paper:window.dp26Paper}))
   expect(result.paper).toMatchObject({width:40,height:40})
-  expect(result.rows.map(row => row.text)).toEqual(expect.arrayContaining(['容量未登记', '颜色未登记', '成色未登记', 'ID:未登记', serial || '串号／序列号未登记']))
+  expect(result.rows.map(row => row.text)).toEqual(expect.arrayContaining(['容量未登记', '国别未登记', '成色未登记', 'ID:未登记', serial || '串号／序列号未登记']))
   expect(result.rows.map(row => row.text)).not.toContain(id)
   expect(result.rows.every(row => row.y + row.height <= 40)).toBeTruthy()
   expect(result.graphics).toHaveLength(printable ? 2 : 1)

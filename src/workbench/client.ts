@@ -17,6 +17,7 @@ export type DeviceLabelItem = {
   spec: string
   capacity?: string | null
   color?: string | null
+  country?: string | null
   conditionMark?: string | null
   imei?: string | null
   serial?: string | null
