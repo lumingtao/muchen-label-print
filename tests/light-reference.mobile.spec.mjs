@@ -119,6 +119,7 @@ test('减少动态效果：翻页后能关闭三个浮层，列表可继续操�
   await expect(zoom.locator('.label-code')).toHaveText(codes[1])
   await close(zoom);await dismissed(zoom)
 
+  await row(page,codes[0]).getByRole('checkbox').check()
   await page.locator('.xMain').click()
   await expect(confirm).toBeVisible()
   await confirm.getByRole('button',{name:/取\s*消/}).click();await dismissed(confirm)
