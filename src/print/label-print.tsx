@@ -332,7 +332,7 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
           : job.method === 'bluetooth' ? '填写单张标签尺寸，纸型沿用打印机设置。'
           : '系统打印时选择匹配的纸型，缩放 100%，关闭页眉页脚。'}</p>
         {job.wholeDevice
-          ? <p className="muted">整机标签请用系统打印、DP26 蓝牙或分享图片；微打 Excel 无法保留完整字段。</p>
+          ? <p className="muted">整机标签可用系统打印或 DP26 蓝牙，也可把 PDF 分享至微打，再到微打首页点「打印 PDF」并选择该文件。微打 Excel 无法保留完整字段。</p>
           : <Button disabled={locked || exportDisabled || !labels.length || !job.hasValidCopies}
               onClick={() => job.exportForMobile(labels, mobileHeaders)}>导出微打 Excel</Button>}
       </section>
