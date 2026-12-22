@@ -70,7 +70,8 @@ body:has(.xDesk) { background:#f3f4f8; }
 @media(max-width:759px){.ll-overlay .ant-modal{top:auto;margin:0;width:100%!important;max-width:none;padding:0}.ll-overlay .ant-modal-wrap{display:flex;align-items:flex-end}.ll-overlay .ant-modal-content,.ll-overlay .ant-modal-container{border-radius:23px 23px 0 0;max-height:90dvh;overflow:auto;padding-bottom:max(18px,env(safe-area-inset-bottom))}}
 @media(max-width:360px){.xDesk{padding-inline:10px}.xDesk .xFooter{margin-inline:-10px;padding-inline:10px}.xDesk .xItem{gap:5px}.xText strong{font-size:13px}.xTabs span{font-size:13px}.xBar{gap:9px}.xDesk button.xMain{font-size:14px;gap:5px}.xDesk .xSteps button{width:32px}}
 @media(min-width:760px){.xDesk{padding-top:28px;min-height:0}.xTabs{width:440px;margin-bottom:22px}.xGrid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:22px}.xDesk .xStage{height:clamp(240px,32vh,320px)}.xDesk .xFooter{margin:4px 0 0;border-radius:18px}.xCopies{display:flex;align-items:center;gap:16px}.xBar{justify-content:space-between}.xBar button.xMain{max-width:350px}}
-@media(prefers-reduced-motion:reduce){.xDesk *, .ll-overlay *{transition:none!important;animation:none!important}}
+/* Only suppress our own transition: Ant's overlays need their end events to unmount. */
+@media (prefers-reduced-motion:reduce) { .ll-check i { transition:none; } }
 
 
 .ll-overlay .label-workbench-settings { display:block; margin:0 0 10px; padding:0; background:transparent; }

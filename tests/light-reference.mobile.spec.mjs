@@ -20,7 +20,7 @@ const row=(page,code)=>page.locator('.xRow').filter({hasText:code})
 const save=async(page,name)=>{if(!process.env.LABEL_SCREENSHOTS)return;await mkdir(evidence,{recursive:true});await page.screenshot({path:resolve(evidence,name+'.png'),animations:'disabled'})}
 async function open(page,demo,orderId){
  const prints=[],external=[];let seed
- await page.addInitScript(()=>{window.print=()=>{throw Error('Unexpected real print')};window.open=()=>{throw Error('Unexpected external window or print')};Object.defineProperty(navigator,'bluetooth',{value:undefined})})
+ await page.addInitScript(()=>{const unplanned=()=>{window.localUnexpectedOutput=(window.localUnexpectedOutput??0)+1;throw Error('Unexpected printer or external window')};window.print=unplanned;window.open=unplanned;Object.defineProperty(navigator,'bluetooth',{value:undefined})})
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url())
   if(u.origin!==demo){external.push(u.href);return r.abort()}
@@ -95,5 +95,46 @@ test('390：范围、预览、单件、批量、取消、纸型与搜索',async(
   await search.fill('完全无匹配');await search.press('Enter');await expect(page.getByText('没有找到相关配件')).toBeVisible();await expect(selected).toBeDisabled()
   await page.getByRole('button',{name:'清空搜索',exact:true}).last().click();await expect(page.locator('.xRow')).toHaveCount(3)
   expect(prints).toEqual([]); expect(external).toEqual([])
+ }finally{await context.close()}
+})
+test('减少动态效果：翻页后能关闭三个浮层，列表可继续操作且不会打印',async({browser,demo})=>{
+ const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce'})
+ try{
+  const page=await context.newPage(),{prints,external}=await open(page,demo)
+  expect(await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true)
+  const zoom=page.getByRole('dialog',{name:'标签放大预览'})
+  const confirm=page.getByRole('dialog',{name:'确认打印'})
+  const settings=page.getByRole('dialog',{name:'打印设置'})
+  async function dismissed(dialog){
+   await expect(dialog).toBeHidden()
+   await expect(page.locator('.ll-overlay .ant-modal-mask:visible')).toHaveCount(0)
+  }
+  const close=dialog=>dialog.getByRole('button',{name:/^(close|关闭)$/i}).click()
+  const preview=page.getByRole('button',{name:'放大预览'})
+  await preview.click()
+  await zoom.getByRole('button',{name:'下一张'}).click()
+  await expect(zoom.locator('.label-code')).toHaveText(codes[1])
+  await page.keyboard.press('Escape');await dismissed(zoom)
+  await preview.click()
+  await expect(zoom.locator('.label-code')).toHaveText(codes[1])
+  await close(zoom);await dismissed(zoom)
+
+  await page.locator('.xMain').click()
+  await expect(confirm).toBeVisible()
+  await confirm.getByRole('button',{name:/取\s*消/}).click();await dismissed(confirm)
+  await row(page,codes[0]).locator('.xPrintOne').click()
+  await expect(confirm.locator('.ll-proof span')).toHaveText([codes[0]])
+  await page.keyboard.press('Escape');await dismissed(confirm)
+
+  const openSettings=page.getByRole('button',{name:'打印设置'})
+  await openSettings.click();await expect(settings).toBeVisible()
+  await close(settings);await dismissed(settings)
+  await openSettings.click();await expect(settings).toBeVisible()
+  await page.keyboard.press('Escape');await dismissed(settings)
+  const filter=page.getByRole('searchbox')
+  await filter.fill(codes[2]);await expect(page.locator('.xRow')).toHaveCount(1)
+  await expect(row(page,codes[2])).toBeVisible()
+  expect(await page.evaluate(()=>window.localUnexpectedOutput??0)).toBe(0)
+  expect(prints).toEqual([]);expect(external).toEqual([])
  }finally{await context.close()}
 })
