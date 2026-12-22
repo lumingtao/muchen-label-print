@@ -1,6 +1,7 @@
 import { dotsPerMillimeter as dots, drawBarcodeBars } from './label-barcode'
 import { labelLayout, type LabelFields, type LabelSize } from './label-layout'
 import { drawOrderQr } from './label-qr'
+import { encodeLabelPdf } from './label-pdf'
 
 export function isAppleMobile() {
   return /iPhone|iPad|iPod/i.test(navigator.userAgent)
@@ -23,12 +24,12 @@ function drawText(context: CanvasRenderingContext2D, text: string, x: number, y:
   }
 }
 
-export function shareIosLabel(paper: LabelSize, label: LabelFields) {
+function renderLabelCanvas(paper: LabelSize, label: LabelFields) {
   const canvas = document.createElement('canvas')
   canvas.width = Math.round(paper.width * dots)
   canvas.height = Math.round(paper.height * dots)
   const context = canvas.getContext('2d')
-  if (!context) throw new Error('无法生成标签图片。')
+  if (!context) throw new Error('无法生成标签 PDF。')
 
   const layout = labelLayout(paper, label)
   context.fillStyle = '#fff'
@@ -50,11 +51,47 @@ export function shareIosLabel(paper: LabelSize, label: LabelFields) {
     drawOrderQr(context, value, Math.round(x * dots), Math.round(y * dots), Math.round(size * dots))
   }
 
-  // Keep the share call in the tap handler so Safari retains user activation.
-  const png = atob(canvas.toDataURL('image/png').split(',')[1])
-  const file = new File([Uint8Array.from(png, byte => byte.charCodeAt(0))],
-    `DP26-${label.code}.png`, { type: 'image/png' })
-  const data = { files: [file] }
-  if (!navigator.canShare?.(data)) throw new Error(label.wholeDevice ? '请用 Safari 打开标签工作台后重试，或改用系统打印。' : '请用 Safari 打开标签工作台后重试，或导出微打 Excel。')
-  return navigator.share(data)
+  return canvas
+}
+
+export type IosLabelPdf = { file: File; paper: LabelSize; pages: number }
+type PdfEntry = { paper: LabelSize; label: LabelFields }
+
+/** Keep unlike paper sizes in separate PDFs; copies become real PDF pages. */
+export function prepareIosLabelPdfs(entries: readonly PdfEntry[], copies: number): IosLabelPdf[] {
+  if (!Number.isSafeInteger(copies) || copies < 1 || copies > 9) throw new Error('请检查每件份数。')
+  const groups = new Map<string, { paper: LabelSize; labels: LabelFields[] }>()
+  for (const { paper, label } of entries) {
+    const key = paper.width + 'x' + paper.height
+    const group = groups.get(key)
+    if (group) group.labels.push(label)
+    else groups.set(key, { paper, labels: [label] })
+  }
+  const date = new Date().toISOString().slice(0,19).replace(/[-:T]/g, '')
+  const suffix = Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2,'0')).join('')
+  return [...groups].map(([size, group], index) => {
+    const pages = group.labels.flatMap(label => Array<HTMLCanvasElement>(copies).fill(renderLabelCanvas(group.paper, label)))
+    const name = ['DP26', size + 'mm', date, suffix, String(index+1).padStart(2,'0')].join('-') + '.pdf'
+    return { file: new File([encodeLabelPdf(group.paper, pages)], name, { type: 'application/pdf' }), paper: group.paper, pages: pages.length }
+  })
+}
+
+export function canShareLabelPdf(file: File) {
+  try {
+    return window.isSecureContext && typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] }) === true
+  } catch { return false }
+}
+
+export function downloadLabelPdf(file: File) {
+  const url = URL.createObjectURL(file)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = file.name
+  document.body.append(link)
+  try { link.click() }
+  finally {
+    link.remove()
+    // Keep the file available until the browser's download has read the URL.
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+  }
 }

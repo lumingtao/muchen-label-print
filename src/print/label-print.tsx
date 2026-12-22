@@ -4,7 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { App, Button, Checkbox, Drawer, Input, Radio, Select, Space, theme } from 'antd'
 import { barcodeBars, dotsPerMillimeter } from './label-barcode'
 import { downloadMobileLabels, type MobileLabelHeaders } from './mobile-label-export'
-import { isAppleMobile, shareIosLabel } from './ios-label-print'
+import { isAppleMobile, prepareIosLabelPdfs, type IosLabelPdf } from './ios-label-print'
+import { IosLabelPdfDialog } from './ios-label-pdf-dialog'
 import { BluefyLink } from './bluefy-link'
 import { bluetoothAvailable, connectDp26, disconnectDp26, prepareDp26, printDp26, useDp26Connection, useDp26Session } from './dp26-bluetooth'
 import { labelLayout, type LabelFields } from './label-layout'
@@ -14,7 +15,7 @@ import { orderQr } from './label-qr'
 export type { LabelFields } from './label-layout'
 type PrintMethod = 'system' | 'bluetooth' | 'ios'
 export function labelPrintAction(method: PrintMethod, { batch, reprint }: { batch?: boolean; reprint?: boolean } = {}) {
-  if (method === 'ios') return '分享到微打'
+  if (method === 'ios') return '准备微打 PDF'
   return (method === 'bluetooth' ? '蓝牙' : '系统') + (reprint ? '补打' : batch ? '批量打印' : '打印')
 }
 
@@ -143,9 +144,8 @@ export function useLabelPrint(active = true, wholeDevice = false) {
   const bluetooth = useDp26Connection()
   const canUseBluetooth = bluetoothAvailable()
   const appleMobile = isAppleMobile()
-  const canShareIos = appleMobile && window.isSecureContext
-    && typeof navigator.share === 'function' && typeof navigator.canShare === 'function'
-  const [method, changeMethod] = useState<PrintMethod>(() => canUseBluetooth ? 'bluetooth' : canShareIos ? 'ios' : 'system')
+  const [method, changeMethod] = useState<PrintMethod>(() => canUseBluetooth ? 'bluetooth' : appleMobile ? 'ios' : 'system')
+  const [iosPdfs, setIosPdfs] = useState<IosLabelPdf[]>([])
   useDp26Session(active && canUseBluetooth && method === 'bluetooth')
   const [printing, setPrinting] = useState(false)
   const activePrint = useRef(false)
@@ -156,7 +156,7 @@ export function useLabelPrint(active = true, wholeDevice = false) {
   const hasValidCopies = copies !== null && Number.isInteger(copies) && copies >= 1 && copies <= maxCopies
   function canPrint(labelCount: number) {
     if (!hasValidPaper || !hasValidCopies || labelCount < 1) return false
-    if (method === 'ios') return canShareIos && labelCount === 1
+    if (method === 'ios') return appleMobile
     return method === 'system' || (!!bluetooth.device && !bluetooth.busy && bluetoothPaperFits)
   }
   useEffect(() => () => closePreview.current?.(), [])
@@ -191,7 +191,17 @@ export function useLabelPrint(active = true, wholeDevice = false) {
     setPrinting(true)
     try {
       if (method === 'ios') {
-        await shareIosLabel(paper, labels[0])
+        const entries = labels.map(label => {
+          const device = Boolean(label.wholeDevice)
+          // Real scopes are separate. A mixed request keeps each kind's own saved paper.
+          const fallback = device ? defaultDevicePaper : defaultPaper
+          const itemRange = device ? devicePaperRange : paperRange
+          if (device === wholeDevice) return { paper, label }
+          const saved = savedPaper(device ? paperKey + '-whole-device' : paperKey, itemRange, fallback)
+          return { paper: validPaper(saved, itemRange) ? saved : fallback, label }
+        })
+        setIosPdfs(prepareIosLabelPdfs(entries, copies))
+        // Preparation, sharing and saving are not printer receipts.
         return []
       }
       if (method === 'bluetooth') {
@@ -225,7 +235,8 @@ ${error}`)
 
   return {
     paper, range, wholeDevice, changePaper, hasValidPaper, copies, changeCopies, hasValidCopies, canPrint, open, exportForMobile,
-    method, changeMethod, printing, bluetooth, canUseBluetooth, bluetoothPaperFits, appleMobile, canShareIos,
+    method, changeMethod, printing, bluetooth, canUseBluetooth, bluetoothPaperFits, appleMobile,
+    iosPdfs, closeIosPdfs: () => setIosPdfs([]),
     connect, disconnect, loadError, loadBluetooth,
   }
 }
@@ -271,7 +282,7 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
         <h3>打印机连接</h3>
         <Radio.Group aria-label="打印方式" value={job.method} disabled={locked}
           onChange={event => job.changeMethod(event.target.value)} options={[
-            ...(job.canShareIos ? [{ label: 'iOS 微打', value: 'ios' }] : []),
+            ...(job.appleMobile ? [{ label: 'iOS 微打 PDF', value: 'ios' }] : []),
             ...(!job.appleMobile || job.canUseBluetooth
               ? [{ label: 'DP26 蓝牙', value: 'bluetooth', disabled: !job.canUseBluetooth }] : []),
             { label: '系统打印', value: 'system' },
@@ -282,8 +293,7 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
           {bluefyHint && <p className="muted">{bluefyHint}</p>}
         </>}
         {job.method === 'ios' && <p className="label-device-status">
-          {labels.length > 1 ? 'iOS 分享一次打印一件。请勾选一件，或用微打 Excel 批量打标。'
-            : <>在 iOS 分享菜单中选「微打」，在 App 内连接 DP26。<a href="https://apps.apple.com/cn/app/id1101579363" target="_blank" rel="noreferrer">下载微打</a></>}
+          先生成 PDF，再从分享菜单发送到微打，或下载后在微打导入。
         </p>}
         {job.method === 'bluetooth' && <>
           <p className="label-device-status" role="status">{job.bluetooth.busy === 'connect' ? '正在连接 DP26…' : job.bluetooth.device
@@ -318,7 +328,7 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
         <p id={paperHintId} className="muted">{!job.hasValidPaper ? (job.wholeDevice ? '整机标签纸至少为 40 × 40 mm；请输入 40–54 mm 的纸宽和 40–100 mm 的纸高。预览使用 40 × 40 mm。' : '请输入 30–54 mm 的纸宽和 20–100 mm 的纸高。')
           : !job.hasValidCopies ? `每件份数为 1–${maxCopies} 的整数。`
           : !job.bluetoothPaperFits && job.method === 'bluetooth' ? '纸宽超出当前 DP26 的打印宽度。'
-          : job.method === 'ios' ? '在微打中选择与此处相同的纸张尺寸和份数。'
+          : job.method === 'ios' ? 'PDF 已含所选份数。请在微打中核对纸型，打印份数选 1 避免重复。'
           : job.method === 'bluetooth' ? '填写单张标签尺寸，纸型沿用打印机设置。'
           : '系统打印时选择匹配的纸型，缩放 100%，关闭页眉页脚。'}</p>
         {job.wholeDevice
@@ -327,6 +337,7 @@ export function LabelPrintPanel({ job, labels, disabled, exportDisabled, bluefyU
               onClick={() => job.exportForMobile(labels, mobileHeaders)}>导出微打 Excel</Button>}
       </section>
     </div>
+    {!controlsOnly && <IosLabelPdfDialog files={job.iosPdfs} onClose={job.closeIosPdfs} />}
   </div>
 }
 

@@ -77,3 +77,7 @@ body:has(.xDesk) { background:#f3f4f8; }
 .ll-overlay .label-workbench-settings { display:block; margin:0 0 10px; padding:0; background:transparent; }
 .ll-overlay .xStage.large .label-preview { border:0; }
 .xList { max-height:clamp(250px,42dvh,460px); overflow-y:auto; overscroll-behavior:contain; }
+
+.ll-pdf-file { padding:0 0 10px; margin-top:10px; border-bottom:1px solid #e9ebf0; }
+.ll-pdf-filename { display:block; margin:8px 0; overflow-wrap:anywhere; color:#566071; }
+.ll-pdf-file .ant-alert { margin-bottom:8px; }

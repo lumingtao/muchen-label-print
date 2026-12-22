@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFile, writeFile } from 'node:fs/promises'
 import { BinaryBitmap, Code128Reader, Code93Reader, HybridBinarizer, QRCodeReader, RGBLuminanceSource } from '@zxing/library'
-import { strFromU8, unzipSync } from 'fflate'
+import { strFromU8, unzipSync, unzlibSync } from 'fflate'
 
 const test = base.extend({
   activityExperiment: [false, { option: true }],
@@ -64,9 +64,9 @@ async function closeSettings(surface) {
   await expect(settingsDialog(surface)).not.toBeVisible()
 }
 async function approveOutput(surface) {
-  const confirm = surface.getByRole('dialog', {name:/^确认(?:打印|分享到微打)$/})
+  const confirm = surface.getByRole('dialog', {name:/^确认(?:打印|生成微打 PDF)$/})
   await expect(confirm).toBeVisible()
-  await confirm.getByRole('button',{name:/^(系统|蓝牙|分享到微打)/}).click()
+  await confirm.getByRole('button',{name:/^(系统|蓝牙|准备微打 PDF)/}).click()
 }
 async function emptySelection(surface) {
   await surface.getByRole('button', {name:'取消全选',exact:true}).click()
@@ -316,27 +316,121 @@ test('Bluetooth interruption records accepted items and leaves the remaining ite
   await closeSettings(page)
 })
 
-test('iOS branch keeps the Bluefy link and prepares a single PNG share without registering a print', async ({ page, demo }) => {
+const pdfDialog = page => page.getByRole('dialog', {name:'微打 PDF', exact:true})
+const mediaBox = (w,h) => '/MediaBox [0 0 ' + (w*72/25.4).toFixed(9) + ' ' + (h*72/25.4).toFixed(9) + ']'
+function pdfImage(bytes) {
+  const buffer = Buffer.from(bytes)
+  const header = buffer.toString('latin1').match(/\/Subtype \/Image \/Width (\d+) \/Height (\d+) \/ColorSpace \/DeviceGray \/BitsPerComponent 8 \/Interpolate false \/Filter \/FlateDecode \/Length (\d+) >>\nstream\n/)
+  expect(header).not.toBeNull()
+  const [, w, h, length] = header.map(Number)
+  const start = header.index + header[0].length
+  const pixels = unzlibSync(buffer.subarray(start,start+length))
+  expect(pixels).toHaveLength(w*h)
+  return {width:w,height:h, crop(x,y,width,height) {
+    return {width,height,pixels:Array.from({length:width*height},(_,i)=>pixels[(y+Math.floor(i/width))*w+x+i%width])}
+  }}
+}
+
+test('iOS prepares a multipage PDF before the share click; cancel or fallback never registers', async ({ page, demo }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'userAgent', { value: 'iPhone' })
     Object.defineProperty(navigator, 'bluetooth', { value: undefined })
-    Object.defineProperty(navigator, 'canShare', { value: ({ files }) => files.length === 1 })
+    Object.defineProperty(navigator, 'canShare', { value: ({ files }) => files.length === 1 && files[0].type === 'application/pdf' })
+    window.shareAttempts = []
+    window.mockShare = 'cancel'
     Object.defineProperty(navigator, 'share', { value: async ({ files }) => {
       const [file] = files
-      window.sharedFile = { name: file.name, type: file.type, size: file.size }
+      const active = navigator.userActivation.isActive
+      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()))
+      window.shareAttempts.push({ name: file.name, type: file.type, active, bytes })
+      if (window.mockShare === 'cancel') throw new DOMException('User canceled','AbortError')
+      if (window.mockShare === 'fail') throw new DOMException('Try a different path','NotAllowedError')
     } })
   })
-  await page.goto(demo + '/?unitId=sample-1')
+  let registrations = 0
+  let automaticDownloads = 0
+  page.on('download',()=>automaticDownloads++)
+  await page.route('**/api/label-print/confirm', route => { registrations++; return route.abort() })
+  await page.setViewportSize({width:390,height:844})
+  await page.goto(demo + '/?orderId=BATCH-01')
   await openSettings(page)
   await expect(page.getByRole('link', { name: '用 Bluefy 打印' })).toHaveAttribute('href', /^bluefy:\/\/open/)
   await closeSettings(page)
+  await emptySelection(page)
+  await mark(page,first).check()
+  await mark(page,second).check()
+  await page.getByRole('button',{name:'增加份数'}).click()
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390)
   await batchButton(page).click()
   await approveOutput(page)
-  await expect.poll(() => page.evaluate(() => window.sharedFile)).toMatchObject({ name: 'DP26-' + first + '.png', type: 'image/png', size: expect.any(Number) })
-  await expect(page.getByRole('dialog', { name:'确认分享到微打' })).not.toBeVisible()
-  await expect(batchButton(page)).toBeEnabled()
-  await expect(page.getByRole('button', { name: '确认已出标' })).toHaveCount(0)
-  await expect(row(page, first).getByText('已提交打印',{exact:true})).toHaveCount(0)
+  const dlg = pdfDialog(page)
+  await expect(dlg).toContainText('40 × 30 mm · 4 张')
+  await expect(dlg.getByText('下一步',{exact:false}).first()).toBeVisible()
+  expect(await page.evaluate(()=>window.shareAttempts.length)).toBe(0)
+  const share = dlg.getByRole('button',{name:'分享至微打'})
+  await share.click()
+  await expect(share).toBeEnabled()
+  expect(await page.evaluate(()=>window.shareAttempts.length)).toBe(1)
+  await expect(dlg.getByRole('alert')).toHaveCount(0)
+  expect(automaticDownloads).toBe(0)
+  await page.evaluate(()=>{window.mockShare='fail'})
+  await share.click()
+  await expect(dlg.getByRole('alert')).toContainText('未能分享此 PDF')
+  const downloading = page.waitForEvent('download')
+  await dlg.getByRole('button',{name:'下载 PDF'}).click()
+  const download = await downloading
+  const bytes = await readFile(await download.path())
+  const [cancel,failed] = await page.evaluate(()=>window.shareAttempts)
+  expect(cancel).toEqual(failed)
+  expect(failed).toMatchObject({name:expect.stringMatching(/^DP26-40x30mm-.+-01\.pdf$/),type:'application/pdf',active:true})
+  expect(download.suggestedFilename()).toBe(failed.name)
+  expect(bytes).toEqual(Buffer.from(failed.bytes))
+  expect(bytes.toString('latin1')).toContain(mediaBox(40,30))
+  expect(bytes.toString('latin1')).toContain('/Count 4 ')
+  expect((bytes.toString('latin1').match(/\/Subtype \/Image/g)??[])).toHaveLength(2)
+  const raster = pdfImage(bytes)
+  expect(decode(raster.crop(0,128,320,92))).toBe(first)
+  if(process.env.LABEL_PDF_EVIDENCE)await writeFile(process.env.LABEL_PDF_EVIDENCE + '/parts.pdf',bytes)
+  await page.evaluate(()=>{window.mockShare='ok'})
+  await share.click()
+  await expect(page.getByText('已交给系统分享菜单，未登记打印。',{exact:true})).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dlg).toBeHidden()
+  await row(page,first).locator('.xPrintOne').click()
+  await approveOutput(page)
+  await expect(dlg).toContainText('40 × 30 mm · 2 张')
+  expect(await dlg.locator('.ll-pdf-filename').innerText()).not.toBe(failed.name)
+  await page.keyboard.press('Escape')
+  await expect(dlg).toBeHidden()
+  expect(automaticDownloads).toBe(1)
+  expect(registrations).toBe(0)
+  await expect(mark(page,first)).toBeChecked()
+  await expect(mark(page,second)).toBeChecked()
+  await expect(row(page,first).getByText('已提交打印',{exact:true})).toHaveCount(0)
+})
+
+for (const available of [false,true]) test(available ? 'iOS with non-PDF Web Share offers download only' : 'iOS without Web Share still downloads label PDF',async({page,demo})=>{
+  await page.addInitScript((available)=>{
+    Object.defineProperty(navigator,'userAgent',{value:'iPhone'})
+    Object.defineProperty(navigator,'bluetooth',{value:undefined})
+    Object.defineProperty(navigator,'canShare',{value:available?()=>false:undefined})
+    Object.defineProperty(navigator,'share',{value:available?()=>{throw new Error('must not share an unsupported file')}:undefined})
+  },available)
+  let registrations=0
+  await page.route('**/api/label-print/confirm',route=>{registrations++;return route.abort()})
+  await page.setViewportSize({width:320,height:844})
+  await page.goto(demo+'/?unitId=sample-1')
+  await batchButton(page).click()
+  await approveOutput(page)
+  const dlg=pdfDialog(page)
+  await expect(dlg).toContainText('不能直接分享 PDF')
+  await expect(dlg.getByRole('button',{name:'分享至微打'})).toHaveCount(0)
+  const ready=page.waitForEvent('download')
+  await dlg.getByRole('button',{name:'下载 PDF'}).click()
+  const out=await ready
+  expect(out.suggestedFilename()).toMatch(/\.pdf$/)
+  expect((await readFile(await out.path())).subarray(0,8).toString()).toBe('%PDF-1.4')
+  expect(registrations).toBe(0)
 })
 
 test('Parts iframe prints the exact whole device and retries a typed receipt without a second print', async ({ page, demo }) => {
@@ -466,7 +560,7 @@ for (const [identifierName, wholeIdentifier, expectedIdentifier] of [
   ['IMEI', {imei:'123456789012345',serial:null}, '123456789012345'],
   ['serial', {imei:null,serial:'QATESTRA10'}, 'QATESTRA10'],
   ['numeric serial', {imei:null,serial:'8462751930'}, '8462751930'],
-]) test('whole-device PNG share retains the registered ' + identifierName + ' and lock state', async ({ page, demo }) => {
+]) test('whole-device PDF share retains the registered ' + identifierName + ' and lock state', async ({ page, demo }) => {
   const id = 'RX-1002'
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'userAgent', { value: 'iPhone' })
@@ -484,12 +578,8 @@ for (const [identifierName, wholeIdentifier, expectedIdentifier] of [
       window.drawnText.push(text); if (text === 'RX-1002') window.rxX = params[0]; return fill.call(this, text, ...params)
     }
     Object.defineProperty(navigator, 'share', { value: async ({ files }) => {
-      const file = files[0]; const bitmap = await createImageBitmap(file)
-      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
-      const ctx = canvas.getContext('2d'); ctx.drawImage(bitmap,0,0)
-      const crop = (x,y,width,height) => ({width,height,pixels:Array.from(ctx.getImageData(x,y,width,height).data.filter((_,i)=>i%4===0))})
-      window.shared = { name: file.name, width: bitmap.width, height: bitmap.height, text: window.drawnText,
-        barcode:crop(0,68,320,43),qr:crop(142,144,176,176), bytes:Array.from(new Uint8Array(await file.arrayBuffer())) }
+      const [file] = files
+      window.shared = { name: file.name, type: file.type, text: window.drawnText, bytes:Array.from(new Uint8Array(await file.arrayBuffer())) }
     } })
   })
   await page.route('**/api/session', route => route.fulfill({ json: { user: { id: 17, username: 'label-test' } } }))
@@ -503,16 +593,24 @@ for (const [identifierName, wholeIdentifier, expectedIdentifier] of [
   await expect(page.locator('.label-preview .label-imei')).toHaveText(expectedIdentifier)
   await batchButton(page).click()
   await approveOutput(page)
+  const dlg = pdfDialog(page)
+  await expect(dlg).toContainText('40 × 40 mm · 1 张')
+  await dlg.getByRole('button',{name:'分享至微打'}).click()
   await expect.poll(() => page.evaluate(() => window.shared)).toMatchObject({
-    name: 'DP26-' + id + '.png', width: 320, height: 320,
+    name: expect.stringMatching(/^DP26-40x40mm-.+\.pdf$/), type:'application/pdf',
     text: expect.arrayContaining(['128 GB', '黑色', '小花', expectedIdentifier, 'ID:开启']),
   })
   const symbol = await page.evaluate(() => window.shared)
-  expect(decode(symbol.barcode, identifierName === 'serial' ? 'CODE93' : 'CODE128')).toBe(expectedIdentifier)
-  expectThermalMinimum(symbol.barcode)
-  expect(decode(symbol.qr,true)).toBe(id)
-  if (identifierName === 'numeric serial' && process.env.LABEL_EVIDENCE_PNG) {
-    await writeFile(process.env.LABEL_EVIDENCE_PNG, Buffer.from(symbol.bytes))
+  const bytes = Buffer.from(symbol.bytes)
+  expect(bytes.toString('latin1')).toContain(mediaBox(40,40))
+  const raster = pdfImage(bytes)
+  expect([raster.width,raster.height]).toEqual([320,320])
+  const barcode = raster.crop(0,68,320,43)
+  expect(decode(barcode, identifierName === 'serial' ? 'CODE93' : 'CODE128')).toBe(expectedIdentifier)
+  expectThermalMinimum(barcode)
+  expect(decode(raster.crop(142,144,176,176),true)).toBe(id)
+  if (process.env.LABEL_PDF_EVIDENCE) {
+    await writeFile(process.env.LABEL_PDF_EVIDENCE + '/device-' + identifierName.replace(' ', '-') + '.pdf', bytes)
   }
   expect(registrations).toBe(0)
 })

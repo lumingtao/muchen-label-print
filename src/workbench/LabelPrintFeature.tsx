@@ -3,6 +3,7 @@ import { Alert, Button, Modal, Spin } from 'antd'
 import { FittedLabelPreview, LabelPrintPanel, labelPrintAction, maxCopies, useLabelPrint, type LabelFields } from '../print/label-print'
 import { LabelHttpError, newRequestId, type LabelConfirmation, type LabelJobItem, type LabelPage, type LabelPrintApi, type LabelScope } from './client'
 
+import { IosLabelPdfDialog } from '../print/ios-label-pdf-dialog'
 import { ItemThumb, usePreviewSwipe, WorkbenchIcon } from './label-workbench-icon'
 import './label-workbench-light.css'
 
@@ -230,8 +231,8 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
   }
   const swipe = usePreviewSwipe(stepPreview)
   const paperLabel = job.hasValidPaper ? [job.paper.width, job.paper.height].join(' × ') + ' mm' : '检查纸型'
-  const printCaption = job.method === 'ios' ? '分享到微打' :
-    job.hasValidPaper && job.hasValidCopies ? '打印 ' + (chosen.length * (job.copies ?? 0)) + ' 张' : '检查打印设置'
+  const printCaption = job.hasValidPaper && job.hasValidCopies
+    ? (job.method === 'ios' ? '生成 PDF · ' : '打印 ') + (chosen.length * (job.copies ?? 0)) + ' 张' : '检查打印设置'
   const describe = (item: LabelJobItem) => item.kind === 'device' ? item.model : item.part + ' · ' + item.model
   const detail = (item: LabelJobItem) => item.kind === 'device' ? [item.spec, item.conditionMark].filter(Boolean).join(' · ')
     : [item.grade, formatPrice(item.price)].filter(Boolean).join(' · ')
@@ -391,19 +392,20 @@ export function LabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title =
         <div className="xCaption"><span>{paperLabel}</span>{pager()}</div>
       </>}
     </Modal>
-    <Modal title={job.method === 'ios' ? '确认分享到微打' : '确认打印'} rootClassName="ll-overlay" open={!!intent}
+    <Modal title={job.method === 'ios' ? '确认生成微打 PDF' : '确认打印'} rootClassName="ll-overlay" open={!!intent}
       width={460} destroyOnHidden okText={intent ? outputAction(intent.items) : '确认打印'} cancelText="取消"
       okButtonProps={{disabled:!canConfirm}} onOk={confirmOutput} onCancel={() => setIntent(undefined)}>
       {intent && <>
-        <div className="ll-summary"><strong>{summaryCount} 件{job.method !== 'ios' && '，共 ' + summaryCount*(job.copies ?? 0) + ' 张'}</strong>
-          <span>{paperLabel}{job.method !== 'ios' && ' · 每件 ' + job.copies + ' 张'}</span>
+        <div className="ll-summary"><strong>{summaryCount} 件{'，共 ' + summaryCount*(job.copies ?? 0) + ' 张'}</strong>
+          <span>{paperLabel}{' · 每件 ' + job.copies + ' 张'}</span>
         </div>
         {intent.items.map(item => <div className="ll-proof" key={item.id}>
           <strong>{describe(item)}</strong><span>{item.code}</span>
         </div>)}
         {!canConfirm && <p className="ll-output-note" role="alert">打印范围或设置已变化。请取消后重新选择。</p>}
-        {job.method === 'ios' && <p className="ll-output-note">发送当前标签图片，请在微打中选择打印份数。</p>}
+        {job.method === 'ios' && <p className="ll-output-note">生成 PDF 不发送、不登记。分享需在下一步单独确认。</p>}
       </>}
     </Modal>
+    <IosLabelPdfDialog files={job.iosPdfs} onClose={job.closeIosPdfs} />
   </section>
 }
