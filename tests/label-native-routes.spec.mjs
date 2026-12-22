@@ -81,7 +81,7 @@ test('both published asset aliases open native PDF with real inline headers from
       expect(pdf.fromServiceWorker()).toBe(true)
       expect(pdf.status()).toBe(200)
       expect(pdf.url()).toContain(origin+roots[host]+'assets/_local-label-pdf/')
-      expect(decodeURIComponent(new URL(pdf.url()).pathname.split('/').at(-1))).toMatch(/^隔离测试机型 15-\d{8}-\d{6}-[a-f0-9]{8}\.pdf$/)
+      expect(decodeURIComponent(new URL(pdf.url()).pathname.split('/').at(-1))).toMatch(/^隔离测试机型 15-\d{4}-\d{6}\.pdf$/)
       expect(pdf.url()).not.toContain(code)
       const headers = pdf.headers()
       expect(headers['content-type']).toBe('application/pdf')

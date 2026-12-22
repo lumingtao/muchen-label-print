@@ -17,6 +17,7 @@ test('浏览器将混合纸型拆成两个独立 PDF，逐件重复页且下载�
    return route.continue()
   })
   await page.goto(origin+'/fixture')
+  await page.clock.setFixedTime(new Date(2026,11,22,18,13,51))
   const runs=await page.evaluate(async()=>{
    const {prepareIosLabelPdfs}=await import('/src/print/ios-label-print.ts')
    const entries=[
@@ -28,8 +29,19 @@ test('浏览器将混合纸型拆成两个独立 PDF，逐件重复页且下载�
     name:file.name,type:file.type,pages,paper,data:Array.from(new Uint8Array(await file.arrayBuffer()))
    })))))
   })
+  const sameModelNames=await page.evaluate(async()=>{
+   const {prepareIosLabelPdfs}=await import('/src/print/ios-label-print.ts')
+   const model='iPhone 13 Pro'
+   const entries=[
+    {paper:{width:40,height:30},label:{code:'90000000002003',model,part:'屏幕',grade:'A',price:'¥480'}},
+    {paper:{width:40,height:40},label:{code:'RX-2010',model,part:'整机',price:'',grade:'',wholeDevice:{serial:'DEMOONLY2026'}}},
+   ]
+   return prepareIosLabelPdfs(entries,1).map(x=>x.file.name)
+  })
+  expect(sameModelNames).toEqual(['13Pro-1222-181351.pdf','13Pro-1222-181351-2.pdf'])
   expect(external).toEqual([])
   expect(runs.map(x=>x.length)).toEqual([2,2])
+  expect(runs.map(files=>files.map(x=>x.name))).toEqual([['15等2款-1222-181351.pdf','特殊---机型-1222-181351.pdf'],['15等2款-1222-181351-2.pdf','特殊---机型-1222-181351-2.pdf']])
   expect(new Set(runs.flat().map(x=>x.name)).size).toBe(4)
   for(const files of runs){
    expect(files.map(x=>[x.paper.width,x.paper.height,x.pages])).toEqual([[40,30,4],[40,40,2]])
@@ -37,8 +49,8 @@ test('浏览器将混合纸型拆成两个独立 PDF，逐件重复页且下载�
    for(const {type,name,paper,pages,data} of files){
     expect(type).toBe('application/pdf')
     expect(name).toMatch(paper.height===30
-     ? /^iPhone 15等2款-\d{8}-\d{6}-[a-f0-9]{8}-1\.pdf$/
-     : /^特殊---机型-\d{8}-\d{6}-[a-f0-9]{8}-2\.pdf$/)
+     ? /^15等2款-1222-181351(?:-2)?\.pdf$/
+     : /^特殊---机型-1222-181351(?:-2)?\.pdf$/)
     expect(name).not.toMatch(/[<>:"/\\|?*]/)
     const bytes=Buffer.from(data), text=bytes.toString('latin1')
     expect(text.startsWith('%PDF-1.4')).toBe(true)
@@ -132,7 +144,7 @@ for (const mode of ['native','without-worker','blocked']) {
     const pdf=await first
     await expect(page.locator('output')).toHaveText(mode==='native'?'more':'fallback')
     if(mode==='native'){
-     await expect.poll(()=>namedResponses[0]?.url()).toMatch(/\/assets\/_local-label-pdf\/[^/]+\/iPhone%2015-.*\.pdf$/)
+     await expect.poll(()=>namedResponses[0]?.url()).toMatch(/\/assets\/_local-label-pdf\/[^/]+\/15-\d{4}-\d{6}\.pdf$/)
      expect(namedResponses[0].status()).toBe(200)
      expect((await namedResponses[0].allHeaders())['content-type']).toBe('application/pdf')
      await expect(page.locator('[data-paper="30"]')).toHaveCount(0)
@@ -145,17 +157,17 @@ for (const mode of ['native','without-worker','blocked']) {
     const second=context.waitForEvent('page');await page.locator('[data-paper="40"]').getByRole('button',{name:'单开'}).click()
     const whole=await second
     if(mode==='native'){
-     await expect.poll(()=>namedResponses[1]?.url()).toMatch(/\/assets\/_local-label-pdf\/[^/]+\/iPhone%2014-.*\.pdf$/)
+     await expect.poll(()=>namedResponses[1]?.url()).toMatch(/\/assets\/_local-label-pdf\/[^/]+\/14-\d{4}-\d{6}\.pdf$/)
      expect(namedResponses[1].status()).toBe(200)
      expect((await namedResponses[1].allHeaders())['content-type']).toBe('application/pdf')
     }
-    else await expect.poll(()=>page.evaluate(()=>window.pdfBlobs[1]?.name)).toMatch(/^iPhone 14-.*\.pdf$/)
+    else await expect.poll(()=>page.evaluate(()=>window.pdfBlobs[1]?.name)).toMatch(/^14-\d{4}-\d{6}\.pdf$/)
     expect(await page.evaluate(()=>window.openedPdfTabs.length)).toBe(2)
    }
    const waitDownload=page.waitForEvent('download')
    await page.locator('[data-paper="40"]').getByRole('button',{name:'保存'}).click()
    const download=await waitDownload
-   expect(download.suggestedFilename()).toMatch(/^iPhone 14-\d{8}-\d{6}-[a-f0-9]{8}-2\.pdf$/)
+   expect(download.suggestedFilename()).toMatch(/^14-\d{4}-\d{6}\.pdf$/)
    expect((await readFile(await download.path())).subarray(0,8).toString()).toBe('%PDF-1.4')
    expect(unexpected).toEqual([])
   }finally{await server.close()}

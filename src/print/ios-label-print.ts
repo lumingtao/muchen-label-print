@@ -57,6 +57,31 @@ function renderLabelCanvas(paper: LabelSize, label: LabelFields) {
 export type IosLabelPdf = { file: File; paper: LabelSize; pages: number }
 type PdfEntry = { paper: LabelSize; label: LabelFields }
 
+// Filename counters never participate in the private PDF routing token.
+// Only actual duplicate names in the same wall-clock second get a suffix.
+let filenameSecond = -1
+const filenameCounts = new Map<string, number>()
+function shortPdfName(title: string, now: Date) {
+  const second = Math.floor(now.getTime()/1000)
+  if (second !== filenameSecond) { filenameSecond = second; filenameCounts.clear() }
+  const two = (number: number) => String(number).padStart(2, '0')
+  const date = two(now.getMonth()+1) + two(now.getDate()) + '-' +
+    two(now.getHours()) + two(now.getMinutes()) + two(now.getSeconds())
+  const base = title + '-' + date
+  const count = (filenameCounts.get(base) ?? 0) + 1
+  filenameCounts.set(base, count)
+  return base + (count > 1 ? '-' + count : '') + '.pdf'
+}
+
+function pdfModelName(value: string) {
+  const normalized = value.normalize('NFC')
+  const model = /^iPhone(?=\s|\d)/i.test(normalized)
+    ? normalized.replace(/^iPhone\s*/i, '').replace(/\s+/g, '')
+    : normalized
+  return Array.from(model.replace(/[^\p{L}\p{M}\p{N} ._-]/gu, '-')
+    .replace(/\s+/g, ' ').replace(/^[ ._-]+|[ ._-]+$/g, '')).slice(0, 42).join('') || '标签'
+}
+
 /** Keep unlike paper sizes in separate PDFs; copies become real PDF pages. */
 export function prepareIosLabelPdfs(entries: readonly PdfEntry[], copies: number): IosLabelPdf[] {
   if (!Number.isSafeInteger(copies) || copies < 1 || copies > 9) throw new Error('请检查每件份数。')
@@ -68,18 +93,12 @@ export function prepareIosLabelPdfs(entries: readonly PdfEntry[], copies: number
     else groups.set(key, { paper, labels: [label] })
   }
   const now = new Date()
-  const two = (number: number) => String(number).padStart(2, '0')
-  const date = String(now.getFullYear()) + two(now.getMonth()+1) + two(now.getDate()) + '-' +
-    two(now.getHours()) + two(now.getMinutes()) + two(now.getSeconds())
-  const suffix = randomHex(4)
-  return [...groups.values()].map((group, index) => {
+  return [...groups.values()].map(group => {
     const pages = group.labels.flatMap(label => Array<HTMLCanvasElement>(copies).fill(renderLabelCanvas(group.paper, label)))
     const models = [...new Set(group.labels.map(label => label.model.trim()).filter(Boolean))]
-    const model = Array.from((models[0] ?? '标签').normalize('NFC')
-      .replace(/[^\p{L}\p{M}\p{N} ._-]/gu, '-').replace(/\s+/g, ' ')
-      .replace(/^[ ._-]+|[ ._-]+$/g, '')).slice(0, 42).join('') || '标签'
+    const model = pdfModelName(models[0] ?? '标签')
     const title = model + (models.length > 1 ? '等' + models.length + '款' : '')
-    const name = title + '-' + date + '-' + suffix + (groups.size > 1 ? '-' + (index+1) : '') + '.pdf'
+    const name = shortPdfName(title, now)
     return { file: new File([encodeLabelPdf(group.paper, pages)], name, { type: 'application/pdf' }), paper: group.paper, pages: pages.length }
   })
 }
