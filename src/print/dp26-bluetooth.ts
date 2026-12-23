@@ -7,7 +7,8 @@ import { labelLayout, type LabelFields, type LabelSize } from './label-layout'
 type Sdk = typeof import('lpapi-ble')
 type Device = { name: string; maxWidth: number }
 type PrinterChoice = { name: string; deviceId: string }
-type AuthorizedDevice = { id: string; name?: string; gatt?: { disconnect(): void } }
+export type AuthorizedDevice = { id: string; name?: string; gatt?: { disconnect(): void } }
+type HostSelection = { deviceId: string; device?: AuthorizedDevice }
 type Connection = { ready: boolean; device?: Device; busy?: 'connect' | 'disconnect' | 'print' }
 export type BluetoothPrintResult = { accepted: number; uncertain?: LabelFields; error?: string }
 
@@ -18,7 +19,8 @@ let connection: Connection = { ready: false }
 let lastPrinter: PrinterChoice | undefined
 let activeSessions = 0
 let reconnectRequested = false
-let authorizedSelection: string | undefined
+let authorizedSelection: HostSelection | undefined
+let sessionGeneration = 0
 let connectingDevice: AuthorizedDevice | undefined
 const printerKey = 'muchen-label-print.dp26.deviceId'
 const listeners = new Set<() => void>()
@@ -51,6 +53,7 @@ export function useDp26Session(enabled: boolean) {
       if (!active) return
       active = false
       if (--activeSessions === 0) {
+        sessionGeneration++
         reconnectRequested = false
         authorizedSelection = undefined
         if (connection.busy === 'connect') connectingDevice?.gatt?.disconnect()
@@ -81,17 +84,21 @@ function reconcileConnection() {
     if (connection.device) void disconnectDp26().catch(() => undefined)
   } else if (authorizedSelection) {
     const selected = authorizedSelection
-    if (connection.device && lastPrinter?.deviceId !== selected) {
+    if (connection.device && lastPrinter?.deviceId !== selected.deviceId) {
       authorizedSelection = undefined
       reconnectRequested = false
+      const generation = sessionGeneration
       void disconnectDp26().then(() => {
-        if (activeSessions && !connection.device) acceptDp26HostSelection(selected)
+        if (activeSessions && generation === sessionGeneration && !connection.device && !authorizedSelection) {
+          authorizedSelection = selected
+          reconcileConnection()
+        }
       }).catch(() => undefined)
       return
     }
     authorizedSelection = undefined
     reconnectRequested = false
-    if (!connection.device) void connectDp26(false, selected).catch(() => undefined)
+    if (!connection.device) void connectDp26(false, selected.deviceId, selected.device).catch(() => undefined)
   } else if (reconnectRequested) {
     reconnectRequested = false
     if (!connection.device) void connectDp26(false).catch(() => undefined)
@@ -102,8 +109,20 @@ function reconcileConnection() {
  * The browser grant is still looked up here; an ID alone never grants permission. */
 export function acceptDp26HostSelection(deviceId: string) {
   if (!activeSessions || typeof deviceId !== 'string' || !deviceId || deviceId.length > 256) return
-  authorizedSelection = deviceId
+  authorizedSelection = {deviceId}
   reconcileConnection()
+}
+
+/** The parent already received this same-origin BluetoothDevice from its chooser. */
+export function acceptDp26HostDevice(device: AuthorizedDevice): boolean {
+  // Cross-realm native objects need structural checks, not instanceof.
+  if (!activeSessions || !device || typeof device.id !== 'string' || !device.id || device.id.length > 256 ||
+      typeof device.name !== 'string' || !/^DP26/i.test(device.name) ||
+      typeof device.gatt?.disconnect !== 'function' ||
+      typeof (device.gatt as {connect?: unknown}).connect !== 'function') return false
+  authorizedSelection = {deviceId: device.id, device}
+  reconcileConnection()
+  return true
 }
 
 export function bluetoothAvailable() {
@@ -159,7 +178,7 @@ async function choosePrinter(api: LPAPI): Promise<PrinterChoice> {
   return picked
 }
 
-export async function connectDp26(interactive = true, explicitId?: string) {
+export async function connectDp26(interactive = true, explicitId?: string, explicitDevice?: AuthorizedDevice) {
   if (!sdk || !activeSessions || connection.busy || connection.device) return
   let deadline: ReturnType<typeof setTimeout> | undefined
   update({ busy: 'connect' })
@@ -167,17 +186,24 @@ export async function connectDp26(interactive = true, explicitId?: string) {
     const api = sdk.LPAPI.getInstance({ webBLE: true, logLevel: 0 })
     printer = api
     const cache = sdkDeviceCache(api)
-    const picked = interactive ? await choosePrinter(api) : await rememberedPrinter(cache, explicitId)
+    const userSelected = interactive || !!explicitDevice
+    const picked = interactive ? await choosePrinter(api) : explicitDevice
+      ? (() => {
+          if (!cache || !explicitDevice.name || explicitDevice.id !== explicitId) return
+          cache.set(explicitDevice.id, explicitDevice)
+          return {name: explicitDevice.name, deviceId: explicitDevice.id}
+        })()
+      : await rememberedPrinter(cache, explicitId)
     if (!picked || !activeSessions) return
     const { name, deviceId } = picked
     connectingDevice = cache?.get(deviceId)
     // GATT disconnect also cancels a pending connect to an out-of-range printer.
-    if (!interactive && connectingDevice) {
+    if (!userSelected && connectingDevice) {
       const device = connectingDevice
       deadline = setTimeout(() => device.gatt?.disconnect(), 8000)
     }
     const result = await api.openPrinter({
-      name, deviceId, webBLE: true, autoScan: false, tryTimes: interactive ? undefined : 1,
+      name, deviceId, webBLE: true, autoScan: false, tryTimes: userSelected ? undefined : 1,
       connectionStateChange: () => { update({ device: undefined }) },
     })
     if (result.statusCode !== sdk.LPA_Result.OK || !api.isPrinterOpened()) {

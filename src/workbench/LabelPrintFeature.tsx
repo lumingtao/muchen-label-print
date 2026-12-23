@@ -3,10 +3,12 @@ import { Alert, Button, Modal, Spin } from 'antd'
 import { FittedLabelPreview, LabelPrintPanel, maxCopies, useLabelPrint, type LabelFields } from '../print/label-print'
 import { LabelHttpError, newRequestId, type LabelConfirmation, type LabelJobItem, type LabelPage, type LabelPrintApi, type LabelScope } from './client'
 
-import { acceptDp26HostSelection } from '../print/dp26-bluetooth'
+import { acceptDp26HostSelection, acceptDp26HostDevice, type AuthorizedDevice } from '../print/dp26-bluetooth'
 import { IosLabelPdfActions } from '../print/ios-label-pdf-actions'
 import { ItemThumb, usePreviewSwipe, WorkbenchIcon } from './label-workbench-icon'
 import './label-workbench-light.css'
+
+type Dp26HostWindow = Window & { __muchenDp26AcceptDevice?: (caller: Window, handoffToken: string, device: AuthorizedDevice | null) => boolean }
 
 type Props = {
   api: LabelPrintApi
@@ -243,14 +245,34 @@ function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = 
   }, [job.bluetooth.device])
   useEffect(() => {
     if (!dp26Allowed || window.parent === window) return
-    function receive(event: MessageEvent) {
-      if (event.origin !== window.location.origin || event.source !== window.parent ||
-          event.data?.type !== 'muchen-label-print:dp26-selected') return
-      if (typeof event.data.deviceId === 'string') acceptDp26HostSelection(event.data.deviceId)
+    const child = window as Dp26HostWindow
+    const parent = window.parent
+    const handoffToken = crypto.randomUUID()
+    const expires = Date.now() + 120_000
+    let consumed = false
+    const accept = (caller: Window, token: string, device: AuthorizedDevice | null) => {
+      if (consumed || caller !== parent || parent !== window.parent || token !== handoffToken || Date.now() > expires) return false
+      try { if (parent.location.origin !== window.location.origin) return false } catch { return false }
+      if (device !== null && !acceptDp26HostDevice(device)) return false
+      consumed = true
+      return true
     }
+    function receive(event: MessageEvent) {
+      if (consumed || event.origin !== window.location.origin || event.source !== parent ||
+          event.data?.type !== 'muchen-label-print:dp26-selected') return
+      if (typeof event.data.deviceId === 'string') {
+        consumed = true
+        acceptDp26HostSelection(event.data.deviceId)
+      }
+    }
+    child.__muchenDp26AcceptDevice = accept
     window.addEventListener('message', receive)
-    window.parent.postMessage({type:'muchen-label-print:dp26-ready'}, window.location.origin)
-    return () => window.removeEventListener('message', receive)
+    parent.postMessage({type:'muchen-label-print:dp26-ready',handoffToken}, window.location.origin)
+    return () => {
+      consumed = true
+      if (child.__muchenDp26AcceptDevice === accept) delete child.__muchenDp26AcceptDevice
+      window.removeEventListener('message', receive)
+    }
   }, [dp26Allowed])
   const [zoom, setZoom] = useState(false)
   const previewBoard = useRef<HTMLElement>(null)
