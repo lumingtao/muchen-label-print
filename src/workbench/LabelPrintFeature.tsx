@@ -247,11 +247,17 @@ function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = 
     if (!dp26Allowed || window.parent === window) return
     const child = window as Dp26HostWindow
     const parent = window.parent
-    const handoffToken = crypto.randomUUID()
+    // Bluefy/WKWebView may expose getRandomValues without randomUUID.
+    // If neither is available, keep the legacy ID listener and manual connect working.
+    let handoffToken: string | undefined
+    try {
+      handoffToken = typeof crypto.randomUUID === 'function' ? crypto.randomUUID() :
+        typeof crypto.getRandomValues === 'function' ? Array.from(crypto.getRandomValues(new Uint8Array(16)), n=>n.toString(16).padStart(2,'0')).join('') : undefined
+    } catch { /* The secure object bridge is optional on older browsers. */ }
     const expires = Date.now() + 120_000
     let consumed = false
     const accept = (caller: Window, token: string, device: AuthorizedDevice | null) => {
-      if (consumed || caller !== parent || parent !== window.parent || token !== handoffToken || Date.now() > expires) return false
+      if (!handoffToken || consumed || caller !== parent || parent !== window.parent || token !== handoffToken || Date.now() > expires) return false
       try { if (parent.location.origin !== window.location.origin) return false } catch { return false }
       if (device !== null && !acceptDp26HostDevice(device)) return false
       consumed = true
@@ -265,14 +271,17 @@ function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = 
         acceptDp26HostSelection(event.data.deviceId)
       }
     }
-    child.__muchenDp26AcceptDevice = accept
-    window.addEventListener('message', receive)
-    parent.postMessage({type:'muchen-label-print:dp26-ready',handoffToken}, window.location.origin)
-    return () => {
+    const invalidate = () => {
       consumed = true
       if (child.__muchenDp26AcceptDevice === accept) delete child.__muchenDp26AcceptDevice
       window.removeEventListener('message', receive)
+      window.removeEventListener('pagehide', invalidate)
     }
+    if (handoffToken) child.__muchenDp26AcceptDevice = accept
+    window.addEventListener('message', receive)
+    window.addEventListener('pagehide', invalidate, {once:true})
+    parent.postMessage({type:'muchen-label-print:dp26-ready',handoffToken}, window.location.origin)
+    return invalidate
   }, [dp26Allowed])
   const [zoom, setZoom] = useState(false)
   const previewBoard = useRef<HTMLElement>(null)

@@ -737,16 +737,17 @@ test('unified host keeps authenticated pagination, search and output selection w
   expect(receipts).toEqual([])
 })
 
-for (const mode of ['parts-host','unmatched-host','object-host','object-cancel','platform-fallback','multiple-unremembered','remembered','disconnected-top','disconnected-modal','cancel','unsupported']) test('DP26 workbench connection: '+mode, async ({page,demo})=>{
+for (const mode of ['parts-host','unmatched-host','object-host','object-cancel','object-stale','platform-fallback','multiple-unremembered','remembered','disconnected-top','disconnected-modal','cancel','unsupported']) test('DP26 workbench connection: '+mode, async ({page,demo})=>{
   const receipts=[]
   await page.addInitScript(({mode})=>{
     localStorage.setItem('muchen-label-print.method','bluetooth')
     if(mode==='remembered'||mode.startsWith('disconnected-'))localStorage.setItem('muchen-label-print.dp26.deviceId','fixture-B')
     localStorage.setItem('ump_user',JSON.stringify({id:73}))
     localStorage.setItem('ump_access_token','mock-local-test-access')
-    window.dp26Requests=[];window.dp26Opened=[];window.dp26Output=0
+    window.dp26Requests=[];window.dp26Opened=[];window.dp26Output=0;window.dp26Closed=0
     const device=id=>({id,name:'DP26 '+id,gatt:{connected:false,connect(){},disconnect(){}}})
     window.dp26TestMode=mode
+    if(mode==='object-host')Object.defineProperty(crypto,'randomUUID',{value:undefined});
     Object.defineProperty(navigator,'bluetooth',{value:mode==='unsupported'?undefined:{
       ...(mode.startsWith('object-')?{}:{getDevices:async()=>mode==='remembered'||mode==='multiple-unremembered'||mode.startsWith('disconnected-')?[device('fixture-A'),device('fixture-B')]:
         localStorage.getItem('dp26-test-grant')?[device('fixture-A'),device('fixture-B')]:[]}),
@@ -768,8 +769,8 @@ for (const mode of ['parts-host','unmatched-host','object-host','object-cancel',
         const d=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'DP26'}]})
         cache.set(d.id,d);const item={name:d.name,deviceId:d.id};deviceFound?.([item]);return {statusCode:0,resultInfo:[item]}
       }
-      async openPrinter({deviceId,tryTimes}){window.dp26Opened.push(deviceId);connected=cache.has(deviceId)&&!(window.dp26TestMode.startsWith('disconnected-')&&tryTimes===1);return {statusCode:connected?0:1}}
-      async closePrinter(){connected=false;return {statusCode:0}}
+      async openPrinter({deviceId,tryTimes}){window.dp26Opened.push(deviceId);if(window.dp26TestMode==='object-stale')await new Promise(resolve=>window.dp26ReleaseOpen=resolve);connected=cache.has(deviceId)&&!(window.dp26TestMode.startsWith('disconnected-')&&tryTimes===1);return {statusCode:connected?0:1}}
+      async closePrinter(){window.dp26Closed++;connected=false;return {statusCode:0}}
       isPrinterOpened(){return connected}
       getPrinterWidthMM(){return 48}
       startJob(){window.dp26Output++;return true}
@@ -800,8 +801,12 @@ for (const mode of ['parts-host','unmatched-host','object-host','object-cancel',
     if(mode.startsWith('object-')){
       await expect.poll(()=>page.evaluate(()=>window.handoffResults)).toEqual([false,false,true,false]);
       expect(await page.frames()[1].evaluate(()=>typeof navigator.bluetooth.getDevices)).toBe('undefined');
-      if(mode==='object-host')await expect.poll(()=>page.frames()[1].evaluate(()=>window.dp26Opened)).toEqual(['fixture-B']);
-      else expect(await page.frames()[1].evaluate(()=>window.dp26Opened)).toEqual([]);
+      if(mode==='object-host'||mode==='object-stale')await expect.poll(()=>page.frames()[1].evaluate(()=>window.dp26Opened)).toEqual(['fixture-B']);
+      if(mode==='object-stale'){
+        await page.frames()[1].evaluate(()=>{dispatchEvent(new PageTransitionEvent('pagehide'));dispatchEvent(new PageTransitionEvent('pageshow'));window.dp26ReleaseOpen()});
+        await expect.poll(()=>page.frames()[1].evaluate(()=>window.dp26Closed)).toBe(1);
+        await expect(frame.getByRole('dialog',{name:'连接 DP26'})).toBeVisible();
+      }else if(mode==='object-cancel')expect(await page.frames()[1].evaluate(()=>window.dp26Opened)).toEqual([]);
     }else if(mode==='unmatched-host'){
       await expect(frame.getByRole('dialog',{name:'连接 DP26'})).toBeVisible()
       await expect(frame.getByRole('dialog',{name:'连接 DP26'}).getByRole('button',{name:'连接 DP26'})).toBeEnabled()

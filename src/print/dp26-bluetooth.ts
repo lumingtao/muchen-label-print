@@ -22,6 +22,7 @@ let reconnectRequested = false
 let authorizedSelection: HostSelection | undefined
 let sessionGeneration = 0
 let connectingDevice: AuthorizedDevice | undefined
+let handedOffDevice: AuthorizedDevice | undefined
 const printerKey = 'muchen-label-print.dp26.deviceId'
 const listeners = new Set<() => void>()
 
@@ -151,6 +152,14 @@ function sdkDeviceCache(api: LPAPI) {
   return cache instanceof Map ? cache : undefined
 }
 
+function releaseHandedOffDevice(api: LPAPI) {
+  const device = handedOffDevice
+  if (!device) return
+  const cache = sdkDeviceCache(api)
+  if (cache?.get(device.id) === device) cache.delete(device.id)
+  handedOffDevice = undefined
+}
+
 async function rememberedPrinter(cache: Map<string, AuthorizedDevice> | undefined, explicitId?: string): Promise<PrinterChoice | undefined> {
   if (!cache) return
   const { bluetooth } = navigator as Navigator & { bluetooth?: { getDevices?: () => Promise<AuthorizedDevice[]> } }
@@ -181,6 +190,7 @@ async function choosePrinter(api: LPAPI): Promise<PrinterChoice> {
 export async function connectDp26(interactive = true, explicitId?: string, explicitDevice?: AuthorizedDevice) {
   if (!sdk || !activeSessions || connection.busy || connection.device) return
   let deadline: ReturnType<typeof setTimeout> | undefined
+  const generation = sessionGeneration
   update({ busy: 'connect' })
   try {
     const api = sdk.LPAPI.getInstance({ webBLE: true, logLevel: 0 })
@@ -191,10 +201,11 @@ export async function connectDp26(interactive = true, explicitId?: string, expli
       ? (() => {
           if (!cache || !explicitDevice.name || explicitDevice.id !== explicitId) return
           cache.set(explicitDevice.id, explicitDevice)
+          handedOffDevice = explicitDevice
           return {name: explicitDevice.name, deviceId: explicitDevice.id}
         })()
       : await rememberedPrinter(cache, explicitId)
-    if (!picked || !activeSessions) return
+    if (!picked || !activeSessions || generation !== sessionGeneration) return
     const { name, deviceId } = picked
     connectingDevice = cache?.get(deviceId)
     // GATT disconnect also cancels a pending connect to an out-of-range printer.
@@ -204,8 +215,20 @@ export async function connectDp26(interactive = true, explicitId?: string, expli
     }
     const result = await api.openPrinter({
       name, deviceId, webBLE: true, autoScan: false, tryTimes: userSelected ? undefined : 1,
-      connectionStateChange: () => { update({ device: undefined }) },
+      connectionStateChange: () => {
+        if (generation !== sessionGeneration) return
+        if (!connection.busy) releaseHandedOffDevice(api)
+        update({ device: undefined })
+      },
     })
+    if (!activeSessions || generation !== sessionGeneration) {
+      // The old chooser session ended while GATT was connecting. Do not publish it
+      // into a later session; finish close before clearing busy and reconciling.
+      connectingDevice?.gatt?.disconnect()
+      if (api.isPrinterOpened()) await api.closePrinter({force:true}).catch(() => undefined)
+      releaseHandedOffDevice(api)
+      return
+    }
     if (result.statusCode !== sdk.LPA_Result.OK || !api.isPrinterOpened()) {
       throw new Error(`无法连接 DP26（${result.statusCode}）。${result.errMsg || sdk.LPAPI.getResultMessage(result.statusCode)}`)
     }
@@ -219,6 +242,7 @@ export async function connectDp26(interactive = true, explicitId?: string, expli
   } finally {
     clearTimeout(deadline)
     connectingDevice = undefined
+    if (printer && !printer.isPrinterOpened()) releaseHandedOffDevice(printer)
     update({ busy: undefined })
     reconcileConnection()
   }
@@ -231,7 +255,10 @@ export async function disconnectDp26() {
     const result = await printer.closePrinter({ force: true })
     if (result.statusCode !== sdk?.LPA_Result.OK) throw new Error('断开蓝牙失败，请重试。')
   } finally {
-    if (!printer.isPrinterOpened()) update({ device: undefined })
+    if (!printer.isPrinterOpened()) {
+      releaseHandedOffDevice(printer)
+      update({ device: undefined })
+    }
     update({ busy: undefined })
     if (activeSessions > 0) reconcileConnection()
   }
@@ -307,7 +334,10 @@ export async function printDp26(paper: LabelSize, labels: LabelFields[], copies 
     } catch { /* Preserve the last known job outcome if SDK cleanup also fails. */ }
     return { accepted, uncertain, error: error instanceof Error ? error.message : '蓝牙发送失败。' }
   } finally {
-    if (!api.isPrinterOpened()) update({ device: undefined })
+    if (!api.isPrinterOpened()) {
+      releaseHandedOffDevice(api)
+      update({ device: undefined })
+    }
     update({ busy: undefined })
     reconcileConnection()
   }
