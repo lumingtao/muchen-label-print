@@ -10,7 +10,7 @@ body:has(.xDesk) { background:#f3f4f8; }
 .xDesk button:disabled,.ll-overlay button:disabled { opacity:.45; cursor:default; }
 .xDesk :where(button,input):focus-visible,.ll-overlay :where(button,input):focus-visible,.ll-check:has(:focus-visible) {
   outline:2px solid #175ac2; outline-offset:1px; }
-.xTop,.xLine,.xFind,.xBar,.xCaption,.xSteps,.xPager,.xRow,.ll-overlay-head,.ll-summary,.ll-proof { display:flex; align-items:center; }
+.xTop,.xLine,.xFind,.xBar,.xCaption,.xSteps,.xPager,.xRow,.ll-overlay-head { display:flex; align-items:center; }
 .xTop { min-height:55px; gap:10px; }.xTop h1{font-size:23px;margin:0;letter-spacing:-.7px}.xTop .xSettings{margin-inline-start:auto;min-height:44px;padding:0 4px}
 .xTabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:2px; background:#e5e7ee; padding:3px; border-radius:12px; min-height:39px; margin:4px 0 12px; }
 .xTabs span { display:grid; place-items:center; min-width:0; white-space:nowrap; color:#67707e; font-size:14px; }
@@ -19,7 +19,7 @@ body:has(.xDesk) { background:#f3f4f8; }
 .xFind input { font:inherit; font-size:16px; outline:0; border:none; flex:1; min-width:0; background:transparent; color:#191b22; }
 .xFind input::placeholder { color:#737c8c; font-size:14px; }.xFind input::-webkit-search-cancel-button{display:none}
 .xFind:focus-within{box-shadow:0 0 0 2px #137aff40}.xFind button{min-width:32px;min-height:43px}
-.xLine,.xCaption,.ll-summary,.ll-proof,.ll-overlay-head { justify-content:space-between; gap:8px; }
+.xLine,.xCaption,.ll-overlay-head { justify-content:space-between; gap:8px; }
 .xLine { min-height:45px; padding:0 4px; }.xLine h2{margin:0;font-size:14px;font-weight:600}.xLine button{min-height:44px;min-width:44px}
 .xList,.xBoard,.xEmpty { border-radius:18px; overflow:hidden; background:white; }.xList{margin:0;padding:0;list-style:none}
 .xRow { position:relative; padding-inline-end:5px; min-height:77px; }.xRow+.xRow:before{content:'';height:1px;position:absolute;inset:0 12px auto 44px;background:var(--ll-line);pointer-events:none}
@@ -62,8 +62,6 @@ body:has(.xDesk) { background:#f3f4f8; }
 .ll-overlay .ant-modal-content,.ll-overlay .ant-modal-container{border-radius:22px}
 .ll-overlay-head{font-size:18px;margin-bottom:14px}.ll-overlay .xStage.large{height:min(50dvh,392px);border-radius:14px}.large .label-preview-fit{inset:14px}
 .ll-overlay .ll-close{width:40px;height:40px;flex:none}.ll-overlay .ll-icon{min-height:44px}
-.ll-proof,.ll-summary{padding:13px 0;border-bottom:1px solid #e9ebf0;gap:10px}.ll-summary strong{font-size:17px}
-.ll-proof span,.ll-summary span,.ll-output-note{color:#626b78;font-size:13px}.ll-proof span{overflow-wrap:anywhere}
 .ll-overlay .label-workbench-controls{font:inherit;min-width:0}.ll-overlay .label-workbench-controls .ant-btn{min-height:44px}
 .ll-pages{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:7px}.xDesk .ll-pages button{min-height:44px}
 .ll-notice{margin-bottom:10px}

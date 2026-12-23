@@ -18,13 +18,31 @@ const codes=['90000000002001','90000000002002','90000000002003']
 const parts=['屏幕','后置摄像头','中框']
 const row=(page,code)=>page.locator('.xRow').filter({hasText:code})
 const save=async(page,name)=>{if(!process.env.LABEL_SCREENSHOTS)return;await mkdir(evidence,{recursive:true});await page.screenshot({path:resolve(evidence,name+'.png'),animations:'disabled'})}
-async function open(page,demo,orderId){
+async function open(page,demo,orderId,captureOutput=false){
  const prints=[],external=[];let seed
- await page.addInitScript(()=>{const unplanned=()=>{window.localUnexpectedOutput=(window.localUnexpectedOutput??0)+1;throw Error('Unexpected printer or external window')};window.print=unplanned;window.open=unplanned;Object.defineProperty(navigator,'bluetooth',{value:undefined})})
+ await page.addInitScript(captureOutput=>{
+  const unplanned=()=>{window.localUnexpectedOutput=(window.localUnexpectedOutput??0)+1;throw Error('Unexpected printer or external window')}
+  window.print=unplanned
+  window.localLabels=[]
+  if(captureOutput){
+   const realOpen=window.open.bind(window)
+   window.open=(url,...args)=>{
+    if(url!=='')return unplanned()
+    const popup=realOpen(url,...args)
+    popup.print=()=>{window.localLabels.push([...popup.document.querySelectorAll('.label-code')].map(label=>label.textContent))}
+    return popup
+   }
+  }else window.open=unplanned
+  Object.defineProperty(navigator,'bluetooth',{value:undefined})
+ },captureOutput)
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url())
   if(u.origin!==demo){external.push(u.href);return r.abort()}
-  if(u.pathname.startsWith('/api/label-print/')&&r.request().method()!=='GET'){prints.push(u.href);return r.abort()}
+  if(u.pathname.startsWith('/api/label-print/')&&r.request().method()!=='GET'){
+   prints.push(r.request().postDataJSON())
+   if(captureOutput&&u.pathname==='/api/label-print/confirm')return r.fulfill({json:{result:{count:prints.at(-1).ids.length}}})
+   return r.abort()
+  }
   if(u.pathname==='/api/session')return r.fulfill({json:{user:{id:1,username:'离线演示'}}})
   if(u.pathname==='/api/label-print/jobs'){
    if(!seed){const response=await r.fetch();const data=await response.json();if(!data.items?.length)return r.fulfill({response});seed=data.items[0]}
@@ -52,10 +70,10 @@ for(const width of [300,320,375,390,430,1440])test('首屏、底栏和宽 '+widt
   expect(result.external).toEqual([])
  }finally{await context.close()}
 })
-test('390：范围、预览、单件、批量、取消、纸型与搜索',async({browser,demo})=>{
+test('390：范围、预览、单件直打、批量直打、纸型与搜索',async({browser,demo})=>{
  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'zh-CN'})
  try{
-  const page=await context.newPage(), {prints,external}=await open(page,demo,'BATCH-01')
+  const page=await context.newPage(), {prints,external}=await open(page,demo,'BATCH-01',true)
   await expect(page.getByText('当前单据 · BATCH-01')).toBeVisible()
   const selected=page.locator('.xMain')
   for(const code of codes.slice(0,2))await row(page,code).getByRole('checkbox').check()
@@ -72,14 +90,17 @@ test('390：范围、预览、单件、批量、取消、纸型与搜索',async(
   await expect(zoom.locator('.label-code')).toHaveText(codes[0])
   await page.keyboard.press('Escape');await expect(zoom).toBeHidden()
   const confirm=page.getByRole('dialog',{name:'确认打印'})
+  const outputs=()=>page.evaluate(()=>window.localLabels)
   await row(page,codes[0]).locator('.xPrintOne').click()
-  await expect(confirm.locator('.ll-summary')).toContainText('1 件，共 2 张')
-  await expect(confirm.locator('.ll-proof span')).toHaveText([codes[0]])
-  await save(page,'390-single-2');await page.keyboard.press('Escape');await expect(confirm).toBeHidden()
+  await expect.poll(outputs).toEqual([[codes[0],codes[0]]])
+  await expect(confirm).toHaveCount(0)
+  await expect(selected).toContainText('已选 2 件')
+  await save(page,'390-single-2')
   await selected.click()
-  await expect(confirm.locator('.ll-summary')).toContainText('2 件，共 4 张')
-  await expect(confirm.locator('.ll-proof span')).toHaveText(codes.slice(0,2))
-  await save(page,'390-batch-4');await confirm.getByRole('button',{name:/取\s*消/}).click();await expect(confirm).toBeHidden()
+  await expect.poll(outputs).toEqual([[codes[0],codes[0]],[codes[0],codes[0],codes[1],codes[1]]])
+  await expect(confirm).toHaveCount(0)
+  await expect(selected).toContainText('已选 0 件')
+  await save(page,'390-batch-4')
   await page.getByRole('button',{name:'打印设置'}).click()
   const settings=page.getByRole('dialog',{name:'打印设置'})
   await settings.getByLabel('纸高（mm）').fill('40')
@@ -89,15 +110,17 @@ test('390：范围、预览、单件、批量、取消、纸型与搜索',async(
   const search=page.getByRole('searchbox')
   await search.fill(codes[0]);await search.press('Enter')
   await expect(page.locator('.xRow')).toHaveCount(1)
+  await row(page,codes[0]).getByRole('checkbox').check()
   await expect(selected).toContainText('已选 1 件')
-  await selected.click();await expect(confirm.locator('.ll-proof span')).toHaveText([codes[0]])
-  await page.keyboard.press('Escape');await expect(confirm).toBeHidden()
+  await selected.click()
+  await expect.poll(outputs).toEqual([[codes[0],codes[0]],[codes[0],codes[0],codes[1],codes[1]],[codes[0],codes[0]]])
+  await expect(confirm).toHaveCount(0)
   await search.fill('完全无匹配');await search.press('Enter');await expect(page.getByText('没有找到相关配件')).toBeVisible();await expect(selected).toBeDisabled()
   await page.getByRole('button',{name:'清空搜索',exact:true}).last().click();await expect(page.locator('.xRow')).toHaveCount(3)
-  expect(prints).toEqual([]); expect(external).toEqual([])
+  expect(prints.map(body=>body.ids)).toEqual([['test-fixture-0'],['test-fixture-0','test-fixture-1'],['test-fixture-0']]); expect(external).toEqual([])
  }finally{await context.close()}
 })
-test('减少动态效果：翻页后能关闭三个浮层，列表可继续操作且不会打印',async({browser,demo})=>{
+test('减少动态效果：翻页后能关闭预览及设置，列表可继续操作且不会打印',async({browser,demo})=>{
  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce'})
  try{
   const page=await context.newPage(),{prints,external}=await open(page,demo)
@@ -120,12 +143,8 @@ test('减少动态效果：翻页后能关闭三个浮层，列表可继续操�
   await close(zoom);await dismissed(zoom)
 
   await row(page,codes[0]).getByRole('checkbox').check()
-  await page.locator('.xMain').click()
-  await expect(confirm).toBeVisible()
-  await confirm.getByRole('button',{name:/取\s*消/}).click();await dismissed(confirm)
-  await row(page,codes[0]).locator('.xPrintOne').click()
-  await expect(confirm.locator('.ll-proof span')).toHaveText([codes[0]])
-  await page.keyboard.press('Escape');await dismissed(confirm)
+  await expect(page.locator('.xMain')).toBeEnabled()
+  await expect(confirm).toHaveCount(0)
 
   const openSettings=page.getByRole('button',{name:'打印设置'})
   await openSettings.click();await expect(settings).toBeVisible()

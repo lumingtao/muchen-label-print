@@ -63,11 +63,6 @@ async function closeSettings(surface) {
   await settingsDialog(surface).getByRole('button', { name:/close|关闭/i }).click()
   await expect(settingsDialog(surface)).not.toBeVisible()
 }
-async function approveOutput(surface) {
-  const confirm = surface.getByRole('dialog', {name:/^确认(?:打印|生成微打 PDF)$/})
-  await expect(confirm).toBeVisible()
-  await confirm.getByRole('button',{name:/^(系统|蓝牙|准备微打 PDF)/}).click()
-}
 async function emptySelection(surface) {
   await surface.getByRole('button', {name:'取消全选',exact:true}).click()
 }
@@ -117,9 +112,9 @@ test('system print renders batch pages and automatically records once despite a 
   await page.getByLabel('纸宽（mm）').fill('42')
   await page.getByLabel('每件份数').fill('2')
   await closeSettings(page)
+  await expect(batchButton(page)).toContainText('打印 4 张')
   await batchButton(page).click()
-  await expect(page.getByRole('dialog',{name:'确认打印'})).toContainText('2 件，共 4 张')
-  await approveOutput(page)
+  await expect(page.getByRole('dialog',{name:'确认打印',exact:true})).toHaveCount(0)
   expect(await page.evaluate(() => window.printOutput)).toEqual({
     css: expect.stringContaining('size: 42mm 30mm'),
     codes: [first, first, second, second],
@@ -131,7 +126,6 @@ test('system print renders batch pages and automatically records once despite a 
   expect(attempts[0]).toEqual(attempts[1])
 
   await row(page, first).getByRole('button', { name: '补打 显示组件 ' + first }).click()
-  await approveOutput(page)
   await expect.poll(async () => {
     const response = await request.get(demo + '/api/label-print/jobs?unitId=sample-1')
     return (await response.json()).items[0]
@@ -151,7 +145,6 @@ test('a sustained confirmation failure can be retried without resending to the p
   await page.goto(demo + '/?unitId=sample-1')
   const print = page.getByRole('button', { name: '打印 显示组件 ' + first })
   await print.click()
-  await approveOutput(page)
   await expect(page.getByText('登记服务暂不可用')).toBeVisible()
   await expect(row(page, first)).toContainText('待登记')
   await expect(print).toBeDisabled()
@@ -216,8 +209,6 @@ test('row preview and direct print keep the batch selection independent', async 
   await page.getByLabel('每件份数').fill('2')
   await closeSettings(page)
   await row(page, second).getByRole('button', { name: '打印 电源组件 ' + second }).click()
-  await expect(page.getByRole('dialog',{name:'确认打印'})).toContainText('1 件，共 2 张')
-  await approveOutput(page)
   expect(await page.evaluate(() => window.printOutput.codes)).toEqual([second, second])
   await expect(row(page, second)).toContainText('已提交打印')
   await expect(mark(page, second)).not.toBeChecked()
@@ -246,7 +237,6 @@ test('mobile viewport exports textual codes and automatically records draft prin
   await closeSettings(page)
   await expect(row(page, code).getByText('已提交打印',{exact:true})).toHaveCount(0)
   await batchButton(page).click()
-  await approveOutput(page)
   await expect(row(page, code)).toContainText('已提交打印')
   const draft = await request.get(demo + '/api/label-print/drafts/DRAFT-01/items')
   expect((await draft.json()).items.find(item => item.code === code).prints).toBe(1)
@@ -301,7 +291,6 @@ test('Bluetooth interruption records accepted items and leaves the remaining ite
   await expect(settingsDialog(page).getByRole('status')).toContainText('已连接 DP26 test')
   await closeSettings(page)
   await batchButton(page).click()
-  await approveOutput(page)
   await expect(page.getByText(/蓝牙打印中断，已发送 1 件/)).toBeVisible()
   await expect(row(page, first)).toContainText('已提交打印')
   await expect(row(page, second).getByText('已提交打印',{exact:true})).toHaveCount(0)
@@ -309,7 +298,6 @@ test('Bluetooth interruption records accepted items and leaves the remaining ite
   await expect(mark(page, second)).toBeChecked()
   await expect(mark(page, third)).toBeChecked()
   await batchButton(page).click()
-  await approveOutput(page)
   await expect(page.getByText('已提交打印')).toHaveCount(3)
   await page.reload()
   await openSettings(page)
@@ -524,7 +512,6 @@ test('Parts iframe prints the exact whole device and retries a typed receipt wit
   await closeSettings(frame)
   await expect(frame.locator('.label-barcode rect').nth(8)).toBeVisible()
   await frame.getByRole('button', { name: '打印 整机 ' + id }).click()
-  await approveOutput(frame)
   await expect(frame.getByText('演示：登记暂不可用')).toBeVisible()
   await frame.getByRole('button', { name: '重试登记' }).click()
   await expect(frame.getByText('已提交打印', { exact: true })).toBeVisible()
@@ -597,10 +584,11 @@ for (const [mode,serial,printable] of [
   ['unsupported Unicode','测试序列号QA',false],
 ]) test('whole-device DP26 emits expected graphics: ' + mode, async ({ page, demo }) => {
   const id = 'RX-1002'
-  await page.addInitScript(() => {
+  const hold=mode==='registered serial'
+  await page.addInitScript(hold => {
     Object.defineProperty(navigator, 'bluetooth', { value: { getDevices: async () => [] } })
-    window.dp26Rows = []; window.dp26Graphics = []
-  })
+    window.dp26Rows = []; window.dp26Graphics = []; window.dp26Jobs=0; window.holdDp26=hold
+  },hold)
   await page.route('**/assets/index.esm-*.js', route => route.fulfill({ contentType: 'text/javascript', body: `
     let connected=false;
     export const LPA_Result={OK:0};
@@ -610,7 +598,7 @@ for (const [mode,serial,printable] of [
       async openPrinter(){connected=true;return {statusCode:0}}
       isPrinterOpened(){return connected}
       getPrinterWidthMM(){return 48}
-      startJob(paper){window.dp26Paper=paper;return true}
+      startJob(paper){window.dp26Jobs++;window.dp26Paper=paper;return true}
       drawText(row){window.dp26Rows.push(row);return true}
       drawImage({image,x,y,height:heightMm}){
         const {width,height}=image
@@ -618,7 +606,7 @@ for (const [mode,serial,printable] of [
         window.dp26Graphics.push({width,height,x,y,heightMm,pixels:Array.from(pixels)})
         return true
       }
-      async commitJob(){return {statusCode:0}}
+      async commitJob(){if(window.holdDp26)await new Promise(done=>{window.finishDp26Job=done});return {statusCode:0}}
       stopPrint(){}
       abortJob(){}
     }
@@ -639,8 +627,18 @@ for (const [mode,serial,printable] of [
   await page.getByRole('button', { name: '连接 DP26' }).click()
   await expect(settingsDialog(page).getByRole('status')).toContainText('已连接 DP26 fixture')
   await closeSettings(page)
-  await page.getByRole('button', { name: '打印 整机 ' + id }).click()
-  await approveOutput(page)
+  const output=hold?batchButton(page):page.getByRole('button', { name: '打印 整机 ' + id })
+  await expect(output).toBeEnabled()
+  await output.click()
+  await expect(page.getByRole('dialog',{name:'确认打印',exact:true})).toHaveCount(0)
+  if(hold){
+    await page.waitForFunction(()=>typeof window.finishDp26Job==='function')
+    await expect(output).toBeDisabled()
+    await output.dispatchEvent('click')
+    expect(await page.evaluate(()=>window.dp26Jobs)).toBe(1)
+    expect(sent).toBe(0)
+    await page.evaluate(()=>window.finishDp26Job())
+  }
   await expect(page.getByText('已提交打印', { exact: true })).toBeVisible()
   const result = await page.evaluate(() => ({rows:window.dp26Rows,graphics:window.dp26Graphics,paper:window.dp26Paper}))
   expect(result.paper).toMatchObject({width:40,height:40})
@@ -679,7 +677,6 @@ test.describe('opt-in label activity', () => {
     const timeline = page.getByRole('region', { name: '打印活动' })
     await expect(timeline.getByText('暂无打印登记。')).toBeVisible()
     await row(page, first).getByRole('button', { name: /^打印 / }).click()
-    await approveOutput(page)
     await expect(timeline.getByRole('listitem')).toHaveCount(1)
     await expect(timeline.getByRole('listitem')).toContainText('标签已提交并登记 · 1 件')
     await expect(timeline).not.toContainText(first)
@@ -840,9 +837,11 @@ for (const mode of ['parts-host','unmatched-host','platform-fallback','multiple-
       await prompt.getByRole('button',{name:'连接 DP26'}).click()
       expect(await page.evaluate(()=>window.dp26Requests.map(x=>x.active))).toEqual([true])
       if(mode==='cancel'){
+        await expect(batchButton(page)).toBeDisabled()
         await prompt.getByRole('button',{name:'稍后连接'}).click()
         await expect(prompt).not.toBeVisible()
         expect(await page.evaluate(()=>window.dp26Opened)).toEqual([])
+        await expect(batchButton(page)).toBeDisabled()
       }else{
         await expect.poll(()=>page.evaluate(()=>window.dp26Opened)).toEqual(['fixture-B'])
         await expect(prompt).not.toBeVisible()

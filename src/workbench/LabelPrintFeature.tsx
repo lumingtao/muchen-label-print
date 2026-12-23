@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Modal, Spin } from 'antd'
-import { FittedLabelPreview, LabelPrintPanel, labelPrintAction, maxCopies, useLabelPrint, type LabelFields } from '../print/label-print'
+import { FittedLabelPreview, LabelPrintPanel, maxCopies, useLabelPrint, type LabelFields } from '../print/label-print'
 import { LabelHttpError, newRequestId, type LabelConfirmation, type LabelJobItem, type LabelPage, type LabelPrintApi, type LabelScope } from './client'
 
 import { acceptDp26HostSelection } from '../print/dp26-bluetooth'
@@ -253,7 +253,6 @@ function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = 
     return () => window.removeEventListener('message', receive)
   }, [dp26Allowed])
   const [zoom, setZoom] = useState(false)
-  const [intent, setIntent] = useState<{ signature: string; items: LabelJobItem[]; rowId?: string }>()
   const previewBoard = useRef<HTMLElement>(null)
   const searchPending = !intakeId && keyword.trim() !== (q ?? '')
   const listLocked = locked || searchPending
@@ -286,26 +285,8 @@ function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = 
   const describe = (item: LabelJobItem) => item.kind === 'device' ? item.model : item.part + ' · ' + item.model
   const detail = (item: LabelJobItem) => item.kind === 'device' ? [item.spec, item.conditionMark].filter(Boolean).join(' · ')
     : [item.grade, formatPrice(item.price)].filter(Boolean).join(' · ')
-  const signature = (targets: LabelJobItem[]) => JSON.stringify([
-    orderId, unitId, intakeId, q, page, job.method, job.paper.width, job.paper.height, job.copies, targets.map(item => [item.id, fields(item)]),
-  ])
-  const confirmTargets = intent?.rowId ? items.filter(item => item.id === intent.rowId) : chosen
-  const canConfirm = !!intent && !blocked && intent.signature === signature(confirmTargets) && job.canPrint(confirmTargets.length)
-  const outputAction = (targets: LabelJobItem[]) => labelPrintAction(job.method,
-    { batch: targets.length > 1, reprint: targets.length > 0 && targets.every(item => item.prints > 0) })
-  const summaryCount = intent?.items.length ?? 0
   function requestOutput(item?: LabelJobItem) {
-    const targets = item ? [item] : chosen
-    if (blocked || !job.canPrint(targets.length)) return
-    if (job.method === 'ios') { void startPrint(item); return }
-    if (item) showPreview(item)
-    setIntent({ signature:signature(targets), items:[...targets], rowId:item?.id })
-  }
-  function confirmOutput() {
-    if (!canConfirm) return
-    const row = intent?.rowId ? confirmTargets[0] : undefined
-    setIntent(undefined)
-    void startPrint(row)
+    if (!blocked) void startPrint(item)
   }
   function selectItem(item: LabelJobItem) {
     showPreview(item)
@@ -454,19 +435,6 @@ function ScopedLabelPrintFeature({ api, scope = {}, onClose, bluefyUrl, title = 
           <FittedLabelPreview {...fields(visiblePreview)} paper={job.paper} />
         </div>
         <div className="xCaption"><span>{paperLabel}</span>{pager()}</div>
-      </>}
-    </Modal>
-    <Modal title="确认打印" rootClassName="ll-overlay" open={!!intent}
-      width={460} destroyOnHidden okText={intent ? outputAction(intent.items) : '确认打印'} cancelText="取消"
-      okButtonProps={{disabled:!canConfirm}} onOk={confirmOutput} onCancel={() => setIntent(undefined)}>
-      {intent && <>
-        <div className="ll-summary"><strong>{summaryCount} 件{'，共 ' + summaryCount*(job.copies ?? 0) + ' 张'}</strong>
-          <span>{paperLabel}{' · 每件 ' + job.copies + ' 张'}</span>
-        </div>
-        {intent.items.map(item => <div className="ll-proof" key={item.id}>
-          <strong>{describe(item)}</strong><span>{item.code}</span>
-        </div>)}
-        {!canConfirm && <p className="ll-output-note" role="alert">打印范围或设置已变化。请取消后重新选择。</p>}
       </>}
     </Modal>
     {!listError && <IosLabelPdfActions options={job.pdfOptions} onOpen={job.openPdfAgain} onSave={job.savePdf} onClose={job.closePdfOptions} />}
